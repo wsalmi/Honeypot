@@ -1,0 +1,9 @@
+{
+  "additionalFiles": "",
+  "compiler.optimization_flags": "-Os",
+  "customBuildProperties": "",
+  "fqbn": "esp32:esp32:m5stack_cardputer:PartitionScheme=huge_app",
+  "hardwareFolders": "/Users/wesleysalmi/Library/Arduino15/packages",
+  "otherLibrariesFolders": "/Users/wesleysalmi/Documents/Arduino/libraries",
+  "sketchLocation": "/Users/wesleysalmi/source-me/HoneypotCardputer"
+}

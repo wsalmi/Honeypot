@@ -1,0 +1,1970 @@
+/*
+ * ============================================================================
+ *  HONEYPOT PORTATIL MULTIPROTOCOLO (Credential Listener)
+ *  Plataforma: M5Stack Cardputer (ESP32-S3)
+ *  IDE: Arduino
+ * ----------------------------------------------------------------------------
+ *  OBJETIVO:
+ *    Levantar um Wi-Fi SoftAP e um Listener de protocolo (Etapa 1: RTSP) que
+ *    exige autenticacao. Ao receber tentativas de conexao, extrai as
+ *    credenciais (usuario, senha, hashes, tokens), exibe na tela e permite
+ *    salvar em texto puro no cartao MicroSD.
+ *
+ *  AVISO LEGAL / ETICO:
+ *    Ferramenta de PESQUISA e DEFESA (honeypot). Use SOMENTE em redes e
+ *    equipamentos proprios ou com autorizacao explicita. O uso indevido para
+ *    capturar credenciais de terceiros e ilegal.
+ *
+ *  ARQUITETURA (modular):
+ *    - Configuracao global e estruturas .............. (este bloco)
+ *    - Funcoes utilitarias (rede / DHCP / base64) ..... [UTILS]
+ *    - Funcoes do cartao SD (init / gravacao) ......... [SD]
+ *    - Listener RTSP (servidor TCP porta 554) ......... [RTSP]
+ *    - Interface grafica (drawUI) ..................... [UI]
+ *    - Leitura do teclado (handleKeyboard) ............ [KEYBOARD]
+ *    - setup() / loop() ............................... [CORE]
+ *
+ *  ESTRATEGIA DE EXPANSAO:
+ *    Os demais protocolos (HTTP, WebSocket, HTTPS, SSH, Telnet) ja possuem
+ *    espaco reservado no menu e ganchos (stubs) prontos para implementacao
+ *    nas proximas etapas. NAO implementados nesta versao.
+ * ============================================================================
+ */
+
+#include <M5Cardputer.h>   // Tela, teclado e perifericos do Cardputer
+#include <WiFi.h>          // Modo SoftAP e servidor TCP (WiFiServer/WiFiClient)
+#include <FS.h>            // Camada de sistema de arquivos
+#include <SD.h>            // Acesso ao cartao MicroSD
+#include <SPI.h>           // Barramento SPI usado pelo leitor de SD
+
+// --- Criptografia (mbedTLS): SHA1 para WebSocket e TLS para HTTPS ------------
+#include <mbedtls/sha1.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/x509_crt.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/error.h>
+#include <mbedtls/net_sockets.h>
+#include <lwip/sockets.h>  // send/recv/fcntl no socket cru (BIO do TLS)
+
+// --- LibSSH-ESP32: servidor SSH para o honeypot Telnet/SSH ------------------
+#include "libssh_esp32.h"
+#include <libssh/libssh.h>
+#include <libssh/server.h>
+
+// ----------------------------------------------------------------------------
+// [PINOS] Mapeamento do leitor MicroSD do M5Cardputer (barramento SPI)
+// ----------------------------------------------------------------------------
+#define SD_SCK   40
+#define SD_MISO  39
+#define SD_MOSI  14
+#define SD_CS    12
+
+// ----------------------------------------------------------------------------
+// [TELA] Dimensoes uteis (Cardputer em paisagem = 240x135)
+// ----------------------------------------------------------------------------
+#define SCR_W 240
+#define SCR_H 135
+
+// ----------------------------------------------------------------------------
+// [ESTADO] Maquina de estados das telas do aplicativo
+// ----------------------------------------------------------------------------
+enum AppScreen {
+  SCREEN_NETWORK,    // Tela 1: configuracao de rede (SoftAP)
+  SCREEN_PROTOCOL,   // Tela 2: selecao de protocolo + porta
+  SCREEN_DASHBOARD   // Tela 3: dashboard do listener em execucao
+};
+AppScreen currentScreen = SCREEN_NETWORK;
+
+// ----------------------------------------------------------------------------
+// [PROTOCOLOS] Catalogo de protocolos. Apenas RTSP esta ativo na Etapa 1.
+// ----------------------------------------------------------------------------
+enum ProtocolId {
+  PROTO_RTSP = 0,
+  PROTO_HTTP,
+  PROTO_WS,
+  PROTO_HTTPS,
+  PROTO_SSH,
+  PROTO_TELNET,
+  PROTO_ANY,        // "AnyPort": escuta varias portas e registra a requisitada
+  PROTO_COUNT
+};
+
+struct ProtocolInfo {
+  const char* name;     // Nome exibido no menu
+  bool        enabled;  // true = funcional nesta etapa
+  uint16_t    defPort;  // Porta padrao sugerida
+};
+
+// Catalogo fixo. "enabled=false" exibe o item como "Brevemente".
+ProtocolInfo protocolList[PROTO_COUNT] = {
+  { "RTSP",      true,  554 },
+  { "HTTP",      true,  80  },
+  { "WebSocket", true,  81  },
+  { "HTTPS",     true,  443 },
+  { "SSH",       true,  22  },
+  { "Telnet",    true,  23  },
+  { "AnyPort",   true,  0   }   // porta 0 = usa lista CSV de portas
+};
+
+// Listas de portas padrao (CSV) para os protocolos multi-porta.
+static const char* TELNET_DEFAULT_PORTS = "23,80,554,22,443";
+static const char* ANYPORT_DEFAULT_PORTS = "21,22,23,80,443,554,3389,8080";
+
+int selectedProtocol = PROTO_RTSP;  // Protocolo destacado no menu
+
+// ----------------------------------------------------------------------------
+// [CONFIG REDE] Campos editaveis da Tela 1 (com valores padrao)
+// ----------------------------------------------------------------------------
+String cfgSSID    = "Cardputer_AP";
+String cfgPass    = "12345678";
+String cfgGateway = "192.168.4.1";
+String cfgPort    = "554";           // Porta do listener (string para edicao)
+
+// Range DHCP sugerido (somente exibicao; calculado a partir do Gateway)
+String dhcpStart = "192.168.4.2";
+String dhcpEnd   = "192.168.4.50";
+
+// ----------------------------------------------------------------------------
+// [CAPTURA] Estrutura que guarda a ultima credencial capturada
+// ----------------------------------------------------------------------------
+struct Capture {
+  bool          valid    = false;  // Existe captura para exibir/salvar?
+  bool          saved    = false;  // Ja foi gravada no SD?
+  unsigned long uptime   = 0;      // Uptime (ms) no momento da captura
+  String        protocol = "";     // Protocolo (ex.: "RTSP")
+  String        clientIP = "";     // IP do cliente atacante
+  String        scheme   = "";     // "Basic" ou "Digest"
+  String        rawAuth  = "";     // Cabecalho Authorization bruto
+  String        decoded  = "";     // user:pass decodificado (Basic)
+  String        username = "";     // Usuario extraido
+  String        password = "";     // Senha extraida (Basic)
+  String        rawRequest = "";   // Requisicao/handshake completo (cabecalhos + corpo)
+  String        port     = "";     // Porta de destino requisitada pelo cliente
+};
+Capture lastCapture;
+
+// ----------------------------------------------------------------------------
+// [I18N] Idioma da UI. Padrao EN (assumido quando nada e informado no .conf).
+// ----------------------------------------------------------------------------
+enum Lang { LANG_EN = 0, LANG_PT, LANG_ES, LANG_COUNT };
+int uiLang = LANG_EN;
+
+// Identificadores de cada texto traduzivel da interface.
+enum TextID {
+  T_NET_TITLE, T_SSID, T_PASS, T_GW, T_LANG, T_DHCP, T_DHCP_NOTE, T_HINT_NET,
+  T_PROTO_TITLE, T_ANYPORT, T_SOON, T_PORTS, T_PORT, T_HINT_PROTO,
+  T_DASH_TITLE, T_CLIENTS, T_SD_OK, T_SD_MISSING, T_CAPTURE, T_SAVED,
+  T_SAVE_PROMPT, T_HINT_DASH, TXT_COUNT
+};
+
+// Tabela de traducoes [idioma][texto]. Ordem: EN, PT, ES.
+static const char* const TR[LANG_COUNT][TXT_COUNT] = {
+  { // ---- EN (padrao) ----
+    "1/3 NETWORK (AP)", "SSID: ", "Pass: ", "GW:   ", "Lang: ", "DHCP: ",
+    "(DHCP auto from Gateway)", "TAB:field DEL:del ENTER:next",
+    "2/3 PROTOCOL", "[*] AnyPort (any port)", " (Soon)", "Ports: ", "Port: ",
+    "TAB:focus SPACE:next ENTER:start `:back",
+    "3/3 LISTENER ACTIVE", "Clients:", "SD: OK (/Honeypot)",
+    "SD: MISSING - insert card!", "!! CAPTURE (", "[Saved to SD]",
+    "[S=Save to SD]", "S:save  `:stop/back"
+  },
+  { // ---- PT ----
+    "1/3 REDE (AP)", "SSID: ", "Senha:", "GW:   ", "Idiom:", "DHCP: ",
+    "(DHCP auto pelo Gateway)", "TAB:campo DEL:apaga ENTER:ok",
+    "2/3 PROTOCOLO", "[*] AnyPort (qualquer porta)", " (Brevemente)", "Portas: ", "Porta: ",
+    "TAB:foco SPACE:troca ENTER:iniciar `:voltar",
+    "3/3 LISTENER ATIVO", "Clientes:", "SD: OK (/Honeypot)",
+    "SD: AUSENTE - insira o cartao!", "!! CAPTURA (", "[Salvo no SD]",
+    "[S=Salvar no SD]", "S:salvar  `:parar/voltar"
+  },
+  { // ---- ES ----
+    "1/3 RED (AP)", "SSID: ", "Clave:", "GW:   ", "Idiom:", "DHCP: ",
+    "(DHCP auto del Gateway)", "TAB:campo DEL:borra ENTER:ok",
+    "2/3 PROTOCOLO", "[*] AnyPort (cualquier puerto)", " (Pronto)", "Puertos: ", "Puerto: ",
+    "TAB:foco SPACE:cambia ENTER:iniciar `:volver",
+    "3/3 LISTENER ACTIVO", "Clientes:", "SD: OK (/Honeypot)",
+    "SD: AUSENTE - inserta SD!", "!! CAPTURA (", "[Guardado en SD]",
+    "[S=Guardar en SD]", "S:guardar  `:parar/volver"
+  }
+};
+
+// Retorna o texto traduzido para o idioma atual.
+const char* T(TextID id) { return TR[uiLang][id]; }
+
+// Nome curto do idioma (para exibicao e gravacao no .conf).
+const char* langName(int l) {
+  static const char* n[LANG_COUNT] = { "EN", "PT", "ES" };
+  return (l >= 0 && l < LANG_COUNT) ? n[l] : "EN";
+}
+
+// Caminhos no cartao SD.
+#define DIR_HONEYPOT  "/Honeypot"
+#define PATH_CAPTURES "/Honeypot/capturas.txt"
+#define PATH_CONFIG   "/honeypot.conf"
+
+// ----------------------------------------------------------------------------
+// [SD] Estado do cartao MicroSD
+// ----------------------------------------------------------------------------
+bool      sdReady = false;       // Cartao montado com sucesso?
+SPIClass  sdSPI(HSPI);           // Instancia SPI dedicada ao SD
+
+// ----------------------------------------------------------------------------
+// [LISTENER] Servidor TCP e cliente ativo (honeypot lida com 1 cliente por vez)
+// Compartilhado entre os protocolos, ja que apenas um roda por vez.
+// ----------------------------------------------------------------------------
+WiFiServer* listenerServer = nullptr;  // Alocado dinamicamente ao iniciar
+WiFiClient  listenerClient;            // Cliente atualmente conectado
+bool        listenerRunning = false;
+int         runningProtocol = -1;      // Protocolo realmente em execucao
+uint16_t    activePort = 0;            // Porta de destino da conexao atual
+
+// ----------------------------------------------------------------------------
+// [MULTI-PORTA] Varios WiFiServer simultaneos (Telnet em lista + AnyPort).
+// Limitado pelo numero de sockets do lwIP (CONFIG_LWIP_MAX_SOCKETS=16).
+// ----------------------------------------------------------------------------
+#define MAX_PORTS 8
+WiFiServer* mServers[MAX_PORTS] = { nullptr };
+uint16_t    mPorts[MAX_PORTS];
+int         mCount = 0;
+
+// ----------------------------------------------------------------------------
+// [TLS] Certificado self-signed embutido (usado pelo listener HTTPS).
+// Gerado com OpenSSL (RSA 2048, CN=192.168.4.1). Apenas para o honeypot.
+// ----------------------------------------------------------------------------
+static const char TLS_CERT_PEM[] =
+"-----BEGIN CERTIFICATE-----\n"
+"MIIDfTCCAmWgAwIBAgIUZX7ofhCzLnzy/4Yv3YflAtTcU0UwDQYJKoZIhvcNAQEL\n"
+"BQAwTjELMAkGA1UEBhMCVVMxCzAJBgNVBAgMAk5BMQswCQYDVQQHDAJOQTEPMA0G\n"
+"A1UECgwGRGV2aWNlMRQwEgYDVQQDDAsxOTIuMTY4LjQuMTAeFw0yNjA2MDUyMTEy\n"
+"MTZaFw0zNjA2MDIyMTEyMTZaME4xCzAJBgNVBAYTAlVTMQswCQYDVQQIDAJOQTEL\n"
+"MAkGA1UEBwwCTkExDzANBgNVBAoMBkRldmljZTEUMBIGA1UEAwwLMTkyLjE2OC40\n"
+"LjEwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDM44qPBWgWV7g4MvTr\n"
+"2ThVzSFHyRDU9Wj5MAhl6JI7nAkONAAihrUcM28cMYZgv1dY9/L6qmz7xa2qAjDo\n"
+"tdSN0mf6q+dgLw2078Wd5iiEQa/ihkOAmfmIEoGyOMPX3hHUy9Yzjg5edFdgiIWh\n"
+"wgYOieGHKffqI6ialoTqjXPniVuNfRXxzcK1hOytunE7JJG+alr6P/qhFDDdk4rR\n"
+"tytK9foFVEOH+mUBMk2epDX+1/0jWfLtRK4Q8mb6Svn/9kkQBbcwRPWgyqc6wezf\n"
+"ma+MSvL73BoUnIW3FTiAniRViTQ147PqBXDP4b8TXprEzpdYv6RgHf/vwlp5pXBl\n"
+"cX61AgMBAAGjUzBRMB0GA1UdDgQWBBTYcHhQ+lvuFGDFJL9jnBtoRs2ZxTAfBgNV\n"
+"HSMEGDAWgBTYcHhQ+lvuFGDFJL9jnBtoRs2ZxTAPBgNVHRMBAf8EBTADAQH/MA0G\n"
+"CSqGSIb3DQEBCwUAA4IBAQC15r0qNm7Rvo3wtPXvIPxOz8TZhz7ZRsLVMISnkaMr\n"
+"RQ7e2eQKFJsPsyXrTItXEA69AB5tQfM0xI72R8CX1A/ud/Xg824HHcEPVoVRwJLK\n"
+"BaIrxHzNL6NgRH+EqP7nrBHXNO7ifeve4QE7Is6G1fij0awLcFvRuDdAqMIjD3Y2\n"
+"IsPRW8//nm9nm9TKQ3kZvsOUcUhtHte+iZZyIoIyGfmB5adQMN28zEvC7tcy6PBU\n"
+"y+qIkxW2hvw6AazZeKZGeZ57pWG3hoHCwojbrhmk3tTBHIt/IvIQCUKj0QVNP1NG\n"
+"XRBHYnbG8j4cdlEpNLkdG4405X4wSDypxkffRmCidvAK\n"
+"-----END CERTIFICATE-----\n";
+
+static const char TLS_KEY_PEM[] =
+"-----BEGIN PRIVATE KEY-----\n"
+"MIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQDM44qPBWgWV7g4\n"
+"MvTr2ThVzSFHyRDU9Wj5MAhl6JI7nAkONAAihrUcM28cMYZgv1dY9/L6qmz7xa2q\n"
+"AjDotdSN0mf6q+dgLw2078Wd5iiEQa/ihkOAmfmIEoGyOMPX3hHUy9Yzjg5edFdg\n"
+"iIWhwgYOieGHKffqI6ialoTqjXPniVuNfRXxzcK1hOytunE7JJG+alr6P/qhFDDd\n"
+"k4rRtytK9foFVEOH+mUBMk2epDX+1/0jWfLtRK4Q8mb6Svn/9kkQBbcwRPWgyqc6\n"
+"wezfma+MSvL73BoUnIW3FTiAniRViTQ147PqBXDP4b8TXprEzpdYv6RgHf/vwlp5\n"
+"pXBlcX61AgMBAAECggEABHwUi9Xf9eE8qIpA/yqVh5dCW7pkcmzeu9mXzXc+QCzF\n"
+"q/hqalcNfs0HaRQSb2qwxENFH8R8NzSX/QkoPefA+8u3t+5sVZgiEixPZInlqCNx\n"
+"8KDkuFtmcVqKWTbR3pc/R6ugiCdbXCjqwrOqTSScklPlSlqaURcvuRaDWUj4WQCI\n"
+"HFDORasKJ33FjsobtdZagiHtrO3IkSdkCnGdTbUNj1LKKUNrh6h/cu3nllxd7QQ3\n"
+"CRwLJug1dCJsx+zq+9Y80aHQibta2ZlUw3VhsT1OT/oKDmHoBsW0s/7KF4xPbOAz\n"
+"aKu3FLHP5B91KCfxnh5UVx0FWnDevp7RQ+7x9mopUQKBgQD8RHVSJB/fe1P1rren\n"
+"h0Xyyrb2owDKZyQiI33OS9LfwY0IObrLN81ZLzM+K4YV9c+M2MCGL0sdce7ttU8U\n"
+"YCsnGvTz6glF2QaFeHjQb1PfJGrIpCThZV7/ZNHZaj+zT3WSc1RUGKdHUSw/178t\n"
+"YNasEdz8Lf/+P7SxSLg6Ue+kXQKBgQDP658sB0QXxy/5e9BIr6oXl84x85WnF2nS\n"
+"QjjCcamIxTh+26V2sW5usyYj1f4KX4+F6pL0HML7MHrJ9bZnOr74OJaqjKeM/S6y\n"
+"WTyAtgz3K5U04r4E5kDreM/NrAZJjQ8HxcAMflBnyfTjr2zJBK45AZQkDavwHHTU\n"
+"sMFUK+8eOQKBgQDha0LyzXj1uDyEM0XFG6mzlNT9exa/xn6RSummKDcc3tVpXjy+\n"
+"TvTeFsFRco70nJyEHUOcJDKY8zAvlW4+pNiqrvnn41+53H5pUgeTKYfmw6Hv/E1A\n"
+"Y9cJnEuwXbLiRcSnwwq9wvHnVm+V9PHOWNQ7GhM//NLdnIuYR4ToCEN9uQKBgQCl\n"
+"ou5l09ACJVNpq6INFawqKWxBTOyudS9/KfQvqv7FD2BnZzGUsdro410B9Wrw9pnO\n"
+"tEWnpPYLx945374U1K7n7aTRb0XXQqcdu4tAekcv7Q9rVyrLmmajb9YT4fQMSgxs\n"
+"Q7Qv/7ysQi4N6GWAanMkxMYwRpfvq6vC+KC7HljauQKBgQCsrhOqKKC76V5ci8cR\n"
+"so9g7rDHaUZFCRqfMBHxPT3qBXREox8EOi1zJ6MNr3BJi+GCXLJPDIsUUkLwVqxF\n"
+"tGvRETCf7Qz7qSoVa6IR78Y6gl97AuANoLoQB09twS50GvWG5uDA9Q9+cn0k5YxG\n"
+"qxESJ13RLbCcyDvdRfu6JfkTgQ==\n"
+"-----END PRIVATE KEY-----\n";
+
+// Contexto TLS global (reaproveitado entre conexoes HTTPS).
+static mbedtls_x509_crt       tlsCert;
+static mbedtls_pk_context     tlsKey;
+static mbedtls_entropy_context  tlsEntropy;
+static mbedtls_ctr_drbg_context tlsDrbg;
+static mbedtls_ssl_config     tlsConf;
+static bool tlsReady = false;
+
+// ----------------------------------------------------------------------------
+// [TELNET] Estado da sessao (cooperativo, 1 cliente por vez).
+// ----------------------------------------------------------------------------
+enum TelnetState { TN_USER, TN_PASS };
+TelnetState telnetState = TN_USER;
+String      telnetUser  = "";
+String      telnetLine  = "";
+bool        telnetActive = false;   // ha uma sessao Telnet em andamento?
+
+// ----------------------------------------------------------------------------
+// [SSH] Servidor em task dedicada (libssh e bloqueante).
+// A captura e passada para a thread de UI via flag + buffers.
+// ----------------------------------------------------------------------------
+volatile bool sshShouldRun  = false;
+volatile bool sshHasCapture = false;
+TaskHandle_t  sshTaskHandle = NULL;
+ssh_bind      sshBindHandle = NULL;
+int           sshPort       = 22;
+String        sshCapUser = "", sshCapPass = "", sshCapIP = "";
+
+// ----------------------------------------------------------------------------
+// [PROTOTIPOS] Declaracoes antecipadas usadas antes da definicao.
+// ----------------------------------------------------------------------------
+bool initTLS();
+void freeTLS();
+void telnetReset();
+void startSshTask(uint16_t port);
+void stopSshTask();
+void startMultiServers(const String& csv);
+void stopMultiServers();
+
+// ----------------------------------------------------------------------------
+// [LOG] Buffer circular simples para a area de log do dashboard
+// ----------------------------------------------------------------------------
+#define LOG_LINES 6
+String logBuffer[LOG_LINES];
+int    logHead = 0;
+
+// Flag para forcar redesenho da tela (evita "piscar" desnecessario)
+bool   needRedraw = true;
+
+// >>> As secoes [UTILS], [SD], [RTSP], [UI], [KEYBOARD] e [CORE] sao
+// >>> adicionadas abaixo deste ponto.
+// ============================================================================
+//  [UTILS] Funcoes utilitarias: log, calculo de DHCP, base64 e parsing
+// ============================================================================
+
+// Adiciona uma linha ao buffer circular de log e pede redesenho.
+void logLine(const String& msg) {
+  logBuffer[logHead] = msg;
+  logHead = (logHead + 1) % LOG_LINES;
+  needRedraw = true;
+}
+
+// Retorna a string de log na posicao logica (0 = mais antiga visivel).
+String logAt(int idx) {
+  int pos = (logHead + idx) % LOG_LINES;
+  return logBuffer[pos];
+}
+
+/*
+ * Calcula um range DHCP sugerido a partir do IP de Gateway.
+ * Ex.: Gateway 192.168.10.1  ->  inicio 192.168.10.2 / fim 192.168.10.50
+ * Mantem os 3 primeiros octetos (rede /24) e fixa o ultimo octeto.
+ * O resultado e apenas informativo/exibido; o servidor DHCP do SoftAP do
+ * ESP32 distribui enderecos automaticamente a partir do IP do AP.
+ */
+void updateDhcpRange() {
+  IPAddress gw;
+  if (!gw.fromString(cfgGateway)) {
+    // Gateway invalido: limpa sugestao
+    dhcpStart = "?";
+    dhcpEnd   = "?";
+    return;
+  }
+  dhcpStart = String(gw[0]) + "." + gw[1] + "." + gw[2] + ".2";
+  dhcpEnd   = String(gw[0]) + "." + gw[1] + "." + gw[2] + ".50";
+}
+
+// Tabela de decodificacao base64 -> retorna valor 0..63 ou 255 se invalido.
+static uint8_t b64val(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return 255;
+}
+
+// Decodifica uma string base64 (usada para Authorization: Basic).
+String base64Decode(const String& in) {
+  String out;
+  int     val = 0, bits = -8;
+  for (size_t i = 0; i < in.length(); i++) {
+    uint8_t d = b64val(in[i]);
+    if (d == 255) continue;            // ignora '=' e caracteres invalidos
+    val = (val << 6) | d;
+    bits += 6;
+    if (bits >= 0) {
+      out += char((val >> bits) & 0xFF);
+      bits -= 8;
+    }
+  }
+  return out;
+}
+
+// Codifica bytes em base64 (usado no handshake WebSocket).
+String base64Encode(const uint8_t* data, size_t len) {
+  static const char* tbl =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  String out;
+  int i = 0;
+  while (i < (int)len) {
+    uint32_t n = data[i++] << 16;
+    int rem = 1;
+    if (i < (int)len) { n |= data[i++] << 8; rem++; }
+    if (i < (int)len) { n |= data[i++];      rem++; }
+    out += tbl[(n >> 18) & 63];
+    out += tbl[(n >> 12) & 63];
+    out += (rem > 1) ? tbl[(n >> 6) & 63] : '=';
+    out += (rem > 2) ? tbl[n & 63]        : '=';
+  }
+  return out;
+}
+
+// Calcula a chave Sec-WebSocket-Accept a partir da Sec-WebSocket-Key.
+String wsAcceptKey(const String& key) {
+  String concat = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";  // GUID RFC6455
+  uint8_t hash[20];
+  mbedtls_sha1((const unsigned char*)concat.c_str(), concat.length(), hash);
+  return base64Encode(hash, 20);
+}
+
+/*
+ * Extrai o valor de um campo no formato chave="valor" (usado em Digest).
+ * Retorna string vazia se a chave nao existir.
+ */
+String extractQuoted(const String& src, const String& key) {
+  String needle = key + "=\"";
+  int s = src.indexOf(needle);
+  if (s < 0) return "";
+  s += needle.length();
+  int e = src.indexOf('"', s);
+  if (e < 0) return "";
+  return src.substring(s, e);
+}
+
+// Extrai o numero de sequencia CSeq de uma requisicao RTSP (default 1).
+int extractCSeq(const String& req) {
+  int s = req.indexOf("CSeq:");
+  if (s < 0) s = req.indexOf("Cseq:");
+  if (s < 0) return 1;
+  s += 5;
+  while (s < (int)req.length() && req[s] == ' ') s++;
+  int e = s;
+  while (e < (int)req.length() && isDigit(req[e])) e++;
+  if (e == s) return 1;
+  return req.substring(s, e).toInt();
+}
+
+// ============================================================================
+//  [SD] Inicializacao e gravacao no cartao MicroSD
+// ============================================================================
+
+/*
+ * Tenta montar o cartao MicroSD usando o barramento SPI do Cardputer.
+ * Atualiza a flag global sdReady. Pode ser chamada novamente para "re-tentar"
+ * caso o usuario insira o cartao depois (ex.: ao tentar salvar).
+ */
+bool initSD() {
+  sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+  // Frequencia conservadora (25 MHz) para maior compatibilidade de cartoes.
+  sdReady = SD.begin(SD_CS, sdSPI, 25000000);
+  // Garante a pasta de capturas quando o cartao estiver disponivel.
+  if (sdReady && !SD.exists(DIR_HONEYPOT)) SD.mkdir(DIR_HONEYPOT);
+  return sdReady;
+}
+
+/*
+ * Grava a captura atual em /Honeypot/capturas.txt no formato texto puro.
+ * Cria a pasta e um cabecalho na primeira vez. Retorna true em caso de sucesso.
+ */
+bool saveCaptureToSD(const Capture& c) {
+  // Se o cartao nao estava pronto, tenta montar novamente (insercao tardia).
+  if (!sdReady) {
+    if (!initSD()) return false;
+  }
+  if (!SD.exists(DIR_HONEYPOT)) SD.mkdir(DIR_HONEYPOT);
+
+  bool isNew = !SD.exists(PATH_CAPTURES);
+
+  File f = SD.open(PATH_CAPTURES, FILE_APPEND);
+  if (!f) {
+    sdReady = false;  // provavel remocao do cartao
+    return false;
+  }
+
+  if (isNew) {
+    f.println("############################################################");
+    f.println("#  HONEYPOT CARDPUTER - CAPTURAS DE CREDENCIAIS (Plain Text)");
+    f.println("#  Uso restrito a pesquisa/defesa autorizada.");
+    f.println("############################################################");
+    f.println();
+  }
+
+  f.println("============================================================");
+  f.printf ("Uptime (ms) : %lu\n", c.uptime);
+  f.printf ("Protocolo   : %s\n", c.protocol.c_str());
+  if (c.port.length()) f.printf("Porta Dest. : %s\n", c.port.c_str());
+  f.printf ("IP Cliente  : %s\n", c.clientIP.c_str());
+  f.printf ("Esquema     : %s\n", c.scheme.c_str());
+  f.printf ("Auth Bruto  : %s\n", c.rawAuth.c_str());
+  if (c.decoded.length())  f.printf("Decodificado: %s\n", c.decoded.c_str());
+  if (c.username.length()) f.printf("Usuario     : %s\n", c.username.c_str());
+  if (c.password.length()) f.printf("Senha       : %s\n", c.password.c_str());
+  // Request/handshake completo capturado (cabecalhos + corpo).
+  if (c.rawRequest.length()) {
+    f.println("------------------ REQUEST COMPLETO ------------------------");
+    f.print(c.rawRequest);
+    if (!c.rawRequest.endsWith("\n")) f.println();
+    f.println("------------------------------------------------------------");
+  }
+  f.println("============================================================");
+  f.println();
+  f.close();
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+//  [CONFIG] Persistencia das configuracoes em /honeypot.conf (key=value).
+// ----------------------------------------------------------------------------
+
+// Converte o nome do idioma ("EN"/"PT"/"ES") para o indice correspondente.
+int langFromName(const String& s) {
+  String u = s; u.trim(); u.toUpperCase();
+  for (int i = 0; i < LANG_COUNT; i++) if (u == langName(i)) return i;
+  return LANG_EN;                               // padrao quando desconhecido
+}
+
+// Aplica um par chave=valor lido do arquivo de configuracao.
+void applyConfigPair(String key, String val) {
+  key.trim(); val.trim();
+  if      (key == "lang")     uiLang = langFromName(val);
+  else if (key == "ssid")     cfgSSID = val;
+  else if (key == "pass")     cfgPass = val;
+  else if (key == "gateway")  { cfgGateway = val; updateDhcpRange(); }
+  else if (key == "port")     cfgPort = val;
+  else if (key == "protocol") {
+    for (int i = 0; i < PROTO_COUNT; i++)
+      if (val.equalsIgnoreCase(protocolList[i].name)) selectedProtocol = i;
+  }
+}
+
+/*
+ * Carrega /honeypot.conf (se o SD e o arquivo existirem) e aplica os valores.
+ * Idioma ausente => EN. Retorna true se o arquivo foi lido.
+ */
+bool loadConfig() {
+  if (!sdReady) return false;
+  if (!SD.exists(PATH_CONFIG)) return false;
+  File f = SD.open(PATH_CONFIG, FILE_READ);
+  if (!f) return false;
+
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    line.trim();
+    if (line.length() == 0 || line[0] == '#') continue;   // ignora comentarios
+    int eq = line.indexOf('=');
+    if (eq < 0) continue;
+    applyConfigPair(line.substring(0, eq), line.substring(eq + 1));
+  }
+  f.close();
+  logLine("Config carregada do SD.");
+  return true;
+}
+
+/*
+ * Salva as configuracoes atuais (digitadas no device) em /honeypot.conf.
+ * Chamada ao avancar de tela / iniciar o listener. No-op sem cartao SD.
+ */
+bool saveConfig() {
+  if (!sdReady) { if (!initSD()) return false; }
+
+  File f = SD.open(PATH_CONFIG, FILE_WRITE);    // sobrescreve
+  if (!f) { sdReady = false; return false; }
+
+  f.println("# Honeypot Cardputer - arquivo de configuracao");
+  f.println("# lang = EN | PT | ES");
+  f.printf ("lang=%s\n",     langName(uiLang));
+  f.printf ("ssid=%s\n",     cfgSSID.c_str());
+  f.printf ("pass=%s\n",     cfgPass.c_str());
+  f.printf ("gateway=%s\n",  cfgGateway.c_str());
+  f.printf ("protocol=%s\n", protocolList[selectedProtocol].name);
+  f.printf ("port=%s\n",     cfgPort.c_str());
+  f.close();
+  return true;
+}
+
+// ============================================================================
+//  [RTSP] Listener RTSP (porta padrao 554)
+// ----------------------------------------------------------------------------
+//  Fluxo do honeypot:
+//    1. Cliente conecta e envia OPTIONS/DESCRIBE sem autenticacao.
+//    2. Respondemos "RTSP/1.0 401 Unauthorized" com desafio WWW-Authenticate
+//       (Digest + Basic), forcando o cliente a reenviar com credenciais.
+//    3. O cliente reenvia com o cabecalho "Authorization:".
+//    4. Extraimos os dados (Basic -> user:pass em claro / Digest -> hash) e
+//       exibimos na tela.
+// ============================================================================
+
+// Nonce fixo (suficiente para um honeypot; em RTSP real seria aleatorio).
+static const char* RTSP_REALM = "IPCamera";
+static const char* RTSP_NONCE = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+
+// Sobe o WiFiServer na porta configurada e marca o listener como ativo.
+void startListener() {
+  uint16_t port = (uint16_t) cfgPort.toInt();
+  if (port == 0) port = protocolList[selectedProtocol].defPort;
+
+  runningProtocol = selectedProtocol;
+
+  // SSH roda em task propria (libssh gerencia o proprio socket de escuta).
+  if (selectedProtocol == PROTO_SSH) {
+    startSshTask(port);
+    listenerRunning = true;
+    return;
+  }
+
+  // Telnet (lista de portas) e AnyPort usam varios WiFiServer simultaneos.
+  if (selectedProtocol == PROTO_TELNET || selectedProtocol == PROTO_ANY) {
+    startMultiServers(cfgPort);
+    if (selectedProtocol == PROTO_TELNET) telnetReset();
+    listenerRunning = true;
+    return;
+  }
+
+  if (listenerServer) { listenerServer->stop(); delete listenerServer; listenerServer = nullptr; }
+  listenerServer = new WiFiServer(port);
+  listenerServer->begin();
+  listenerServer->setNoDelay(true);
+
+  // Preparacao especifica de cada protocolo.
+  if (selectedProtocol == PROTO_HTTPS && !initTLS()) logLine("Falha ao iniciar TLS!");
+  if (selectedProtocol == PROTO_TELNET) telnetReset();
+
+  listenerRunning = true;
+  logLine("Listener " + String(protocolList[selectedProtocol].name) +
+          " na porta " + String(port));
+}
+
+// Encerra o listener e a conexao ativa, limpando recursos do protocolo.
+void stopListener() {
+  if (runningProtocol == PROTO_SSH) stopSshTask();
+  if (runningProtocol == PROTO_TELNET || runningProtocol == PROTO_ANY) stopMultiServers();
+  if (listenerClient) listenerClient.stop();
+  if (listenerServer) { listenerServer->stop(); delete listenerServer; listenerServer = nullptr; }
+  if (tlsReady) freeTLS();
+  telnetActive = false;
+  listenerRunning = false;
+  runningProtocol = -1;
+  logLine("Listener parado.");
+}
+
+// ----------------------------------------------------------------------------
+//  [MULTI-PORTA] Cria/encerra varios WiFiServer a partir de uma lista CSV.
+// ----------------------------------------------------------------------------
+
+// Faz o parse de "80,554,22" -> mPorts[]/mCount (ignora duplicatas e excedente).
+void parsePorts(const String& csv) {
+  mCount = 0;
+  int start = 0;
+  while (start < (int)csv.length() && mCount < MAX_PORTS) {
+    int comma = csv.indexOf(',', start);
+    if (comma < 0) comma = csv.length();
+    String tok = csv.substring(start, comma);
+    tok.trim();
+    int p = tok.toInt();
+    if (p > 0 && p <= 65535) {
+      bool dup = false;
+      for (int i = 0; i < mCount; i++) if (mPorts[i] == p) dup = true;
+      if (!dup) mPorts[mCount++] = (uint16_t)p;
+    }
+    start = comma + 1;
+  }
+}
+
+// Abre um WiFiServer para cada porta da lista.
+void startMultiServers(const String& csv) {
+  stopMultiServers();
+  parsePorts(csv);
+  String list;
+  for (int i = 0; i < mCount; i++) {
+    mServers[i] = new WiFiServer(mPorts[i]);
+    mServers[i]->begin();
+    mServers[i]->setNoDelay(true);
+    list += String(mPorts[i]) + (i + 1 < mCount ? "," : "");
+  }
+  logLine("Escutando portas: " + list);
+}
+
+// Encerra e libera todos os WiFiServer da lista.
+void stopMultiServers() {
+  for (int i = 0; i < mCount; i++) {
+    if (mServers[i]) { mServers[i]->stop(); delete mServers[i]; mServers[i] = nullptr; }
+  }
+  mCount = 0;
+}
+
+// Monta e envia a resposta de desafio 401 (Digest + Basic).
+void sendRtspChallenge(WiFiClient& client, int cseq) {
+  String resp;
+  resp  = "RTSP/1.0 401 Unauthorized\r\n";
+  resp += "CSeq: " + String(cseq) + "\r\n";
+  resp += "WWW-Authenticate: Digest realm=\"" + String(RTSP_REALM) +
+          "\", nonce=\"" + String(RTSP_NONCE) + "\"\r\n";
+  resp += "WWW-Authenticate: Basic realm=\"" + String(RTSP_REALM) + "\"\r\n";
+  resp += "\r\n";
+  client.print(resp);
+}
+
+// Envia uma resposta 200 OK simples (apos capturar a credencial).
+void sendRtspOk(WiFiClient& client, int cseq) {
+  String resp;
+  resp  = "RTSP/1.0 200 OK\r\n";
+  resp += "CSeq: " + String(cseq) + "\r\n";
+  resp += "Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN\r\n";
+  resp += "\r\n";
+  client.print(resp);
+}
+
+// ----------------------------------------------------------------------------
+//  [HELPERS DE CAPTURA] Reutilizados por todos os protocolos
+// ----------------------------------------------------------------------------
+
+// Inicia um novo registro de captura com os campos basicos preenchidos.
+void newCapture(const String& proto, const String& ip, const String& rawReq) {
+  lastCapture = Capture();
+  lastCapture.valid      = true;
+  lastCapture.saved      = false;
+  lastCapture.uptime     = millis();
+  lastCapture.protocol   = proto;
+  lastCapture.clientIP   = ip;
+  lastCapture.rawRequest = rawReq;
+}
+
+// Interpreta uma linha "Authorization:" (Basic/Digest/Outro) e preenche
+// os campos de credencial de lastCapture.
+void fillCredsFromAuthLine(String authLine) {
+  authLine.trim();
+  lastCapture.rawAuth = authLine;
+
+  if (authLine.startsWith("Basic ")) {
+    // Basic: base64(user:pass) -> decodifica para texto claro.
+    lastCapture.scheme = "Basic";
+    String b64 = authLine.substring(6);
+    b64.trim();
+    String dec = base64Decode(b64);
+    lastCapture.decoded = dec;
+    int sep = dec.indexOf(':');
+    if (sep >= 0) {
+      lastCapture.username = dec.substring(0, sep);
+      lastCapture.password = dec.substring(sep + 1);
+    }
+  } else if (authLine.startsWith("Digest ")) {
+    // Digest: extrai usuario e o hash de resposta (nao reversivel).
+    lastCapture.scheme   = "Digest";
+    lastCapture.username = extractQuoted(authLine, "username");
+    lastCapture.password = "(hash) " + extractQuoted(authLine, "response");
+  } else {
+    // Outro esquema (ex.: Bearer/token): guarda bruto.
+    lastCapture.scheme = "Outro";
+  }
+}
+
+/*
+ * Faz o parse do cabecalho Authorization de uma requisicao RTSP e preenche
+ * a estrutura global lastCapture. Retorna true se capturou credencial.
+ */
+bool parseRtspAuth(const String& request, const String& ip) {
+  // Procura o cabecalho Authorization (case-insensitive simplificado).
+  int a = request.indexOf("Authorization:");
+  if (a < 0) a = request.indexOf("authorization:");
+  if (a < 0) return false;
+
+  int eol = request.indexOf("\r\n", a);
+  if (eol < 0) eol = request.length();
+  String authLine = request.substring(a + 14, eol);
+
+  newCapture("RTSP", ip, request);     // guarda tambem a requisicao completa
+  fillCredsFromAuthLine(authLine);
+
+  logLine("CREDENCIAL de " + ip + "!");
+  return true;
+}
+
+/*
+ * Trata a comunicacao RTSP. Deve ser chamada a cada iteracao do loop.
+ * - Aceita um novo cliente, se nao houver conexao ativa.
+ * - Le a requisicao ate a linha em branco e responde de acordo.
+ */
+void handleRtspListener() {
+  if (!listenerRunning || !listenerServer) return;
+
+  // Aceita novo cliente apenas se nao houver um ativo.
+  if (!listenerClient || !listenerClient.connected()) {
+    WiFiClient newClient = listenerServer->available();
+    if (newClient) {
+      listenerClient = newClient;
+      logLine("Conexao: " + listenerClient.remoteIP().toString());
+    }
+  }
+
+  if (!listenerClient || !listenerClient.connected()) return;
+  if (!listenerClient.available()) return;
+
+  // Le a requisicao ate o terminador "\r\n\r\n" (com limite de seguranca).
+  String request;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 300) {                 // janela curta de leitura
+    while (listenerClient.available()) {
+      char c = listenerClient.read();
+      request += c;
+      if (request.length() > 2048) break;       // protege a memoria
+    }
+    if (request.indexOf("\r\n\r\n") >= 0) break; // fim dos cabecalhos
+    if (!listenerClient.connected()) break;
+    delay(2);
+  }
+  if (request.length() == 0) return;
+
+  int cseq = extractCSeq(request);
+  String ip = listenerClient.remoteIP().toString();
+
+  // Se ja veio com Authorization, captura e responde 200. Senao, desafia 401.
+  if (request.indexOf("Authorization:") >= 0 ||
+      request.indexOf("authorization:") >= 0) {
+    parseRtspAuth(request, ip);
+    sendRtspOk(listenerClient, cseq);
+  } else {
+    sendRtspChallenge(listenerClient, cseq);
+    logLine("401 enviado (CSeq " + String(cseq) + ")");
+  }
+}
+
+// ----------------------------------------------------------------------------
+//  [STUBS] Ganchos reservados para as proximas etapas (nao implementados).
+//  Mantidos aqui para guiar a expansao protocolo-por-protocolo.
+// ----------------------------------------------------------------------------
+// ============================================================================
+//  [HTTP] Listener HTTP (porta padrao 80)  -- ETAPA 2
+// ----------------------------------------------------------------------------
+//  Captura credenciais por dois vetores e SEMPRE guarda o request completo:
+//    1. HTTP Basic/Digest .... cabecalho "Authorization:" (forcado via 401).
+//    2. Login por formulario .. corpo POST application/x-www-form-urlencoded
+//                               (campos tipo username=...&password=...).
+// ============================================================================
+
+// Realm exibido no desafio Basic do HTTP.
+static const char* HTTP_REALM = "Admin";
+
+// Possiveis nomes de campo para usuario e senha em formularios de login.
+static const char* HTTP_USER_KEYS[] = {
+  "username", "user", "login", "email", "usr", "uname", "j_username", "log"
+};
+static const char* HTTP_PASS_KEYS[] = {
+  "password", "pass", "passwd", "pwd", "senha", "j_password", "pw"
+};
+
+// Extrai o valor de um cabecalho HTTP (case-insensitive). "" se ausente.
+String extractHeader(const String& req, const String& name) {
+  String reqL = req;  reqL.toLowerCase();
+  String key = "\n";  key += name; key += ":"; key.toLowerCase();
+  int s = reqL.indexOf(key);
+  if (s < 0) return "";
+  s += key.length();
+  int e = req.indexOf("\r\n", s);
+  if (e < 0) e = req.length();
+  String v = req.substring(s, e);
+  v.trim();
+  return v;
+}
+
+// Decodifica percent-encoding e '+' de um valor application/x-www-form-urlencoded.
+String urlDecode(const String& s) {
+  auto hex = [](char h) -> int {
+    if (h >= '0' && h <= '9') return h - '0';
+    if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+    if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+    return 0;
+  };
+  String out;
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '+') {
+      out += ' ';
+    } else if (c == '%' && i + 2 < s.length()) {
+      out += char(hex(s[i + 1]) * 16 + hex(s[i + 2]));
+      i += 2;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+// Extrai o valor de um campo (key=valor) de um corpo form-urlencoded.
+String extractFormField(const String& body, const String& key) {
+  String k = key + "=";
+  int idx = -1;
+  if (body.startsWith(k)) idx = 0;
+  else { int p = body.indexOf("&" + k); if (p >= 0) idx = p + 1; }
+  if (idx < 0) return "";
+  int s = idx + k.length();
+  int e = body.indexOf('&', s);
+  if (e < 0) e = body.length();
+  return urlDecode(body.substring(s, e));
+}
+
+// Retorna o primeiro campo encontrado dentre uma lista de chaves candidatas.
+String firstFormField(const String& body, const char* const* keys, int n) {
+  for (int i = 0; i < n; i++) {
+    String v = extractFormField(body, keys[i]);
+    if (v.length()) return v;
+  }
+  return "";
+}
+
+// Pagina de login falsa (captura credenciais via POST).
+String httpLoginPage() {
+  String h;
+  h += "<!DOCTYPE html><html><head><meta charset=\"utf-8\">";
+  h += "<title>Sign in</title></head><body style=\"font-family:sans-serif\">";
+  h += "<h2>Authentication Required</h2>";
+  h += "<form method=\"POST\" action=\"/login\">";
+  h += "<p>User: <input name=\"username\"></p>";
+  h += "<p>Pass: <input name=\"password\" type=\"password\"></p>";
+  h += "<button type=\"submit\">Sign in</button></form></body></html>";
+  return h;
+}
+
+// Monta o desafio 401 (Basic) acompanhado da pagina de login.
+String buildHttp401() {
+  String body = httpLoginPage();
+  String resp;
+  resp  = "HTTP/1.1 401 Unauthorized\r\n";
+  resp += "WWW-Authenticate: Basic realm=\"" + String(HTTP_REALM) + "\"\r\n";
+  resp += "Content-Type: text/html; charset=utf-8\r\n";
+  resp += "Content-Length: " + String(body.length()) + "\r\n";
+  resp += "Connection: close\r\n\r\n";
+  resp += body;
+  return resp;
+}
+
+// Monta a resposta 200 OK simples apos a captura (ilusao de sucesso).
+String buildHttpOk() {
+  String body = "<html><body><h3>OK</h3></body></html>";
+  String resp;
+  resp  = "HTTP/1.1 200 OK\r\n";
+  resp += "Content-Type: text/html; charset=utf-8\r\n";
+  resp += "Content-Length: " + String(body.length()) + "\r\n";
+  resp += "Connection: close\r\n\r\n";
+  resp += body;
+  return resp;
+}
+
+/*
+ * Analisa um request HTTP completo (cabecalhos + corpo), captura credenciais
+ * (Basic/Digest ou formulario POST) e devolve a resposta a enviar.
+ * Reutilizada por HTTP (texto puro) e HTTPS (sobre TLS). Retorna true se
+ * capturou alguma credencial. "proto" diferencia HTTP de HTTPS no log/SD.
+ */
+bool analyzeHttpRequest(const char* proto, const String& request,
+                        const String& ip, String& response) {
+  int hdrEnd  = request.indexOf("\r\n\r\n");
+  String body = (hdrEnd >= 0) ? request.substring(hdrEnd + 4) : "";
+  bool captured = false;
+
+  // Vetor 1: cabecalho Authorization (Basic/Digest).
+  String authLine = extractHeader(request, "Authorization");
+  if (authLine.length()) {
+    newCapture(proto, ip, request);
+    fillCredsFromAuthLine(authLine);
+    captured = true;
+  } else {
+    // Vetor 2: credenciais enviadas por formulario (POST).
+    String u = firstFormField(body, HTTP_USER_KEYS,
+                              sizeof(HTTP_USER_KEYS) / sizeof(HTTP_USER_KEYS[0]));
+    String p = firstFormField(body, HTTP_PASS_KEYS,
+                              sizeof(HTTP_PASS_KEYS) / sizeof(HTTP_PASS_KEYS[0]));
+    if (u.length() || p.length()) {
+      newCapture(proto, ip, request);
+      lastCapture.scheme   = "Form";
+      lastCapture.username = u;
+      lastCapture.password = p;
+      captured = true;
+    }
+  }
+
+  if (captured) { logLine("CREDENCIAL de " + ip + "!"); response = buildHttpOk(); }
+  else          { logLine("401 " + String(proto) + " -> " + ip); response = buildHttp401(); }
+  return captured;
+}
+
+/*
+ * Trata a comunicacao HTTP em texto puro. Chamada a cada iteracao do loop.
+ * Le cabecalhos + corpo (respeitando Content-Length), delega a analise e
+ * envia a resposta. Sempre armazena o request completo em rawRequest.
+ */
+void handleHttpListener() {
+  if (!listenerRunning || !listenerServer) return;
+
+  if (!listenerClient || !listenerClient.connected()) {
+    WiFiClient newClient = listenerServer->available();
+    if (newClient) {
+      listenerClient = newClient;
+      logLine("Conexao: " + listenerClient.remoteIP().toString());
+    }
+  }
+
+  if (!listenerClient || !listenerClient.connected()) return;
+  if (!listenerClient.available()) return;
+
+  // 1) Le os cabecalhos ate "\r\n\r\n".
+  String request;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 600) {
+    while (listenerClient.available()) {
+      char c = listenerClient.read();
+      request += c;
+      if (request.length() > 6144) break;        // protege a memoria
+    }
+    if (request.indexOf("\r\n\r\n") >= 0) break;
+    if (!listenerClient.connected()) break;
+    delay(2);
+  }
+  if (request.length() == 0) return;
+
+  // 2) Se houver corpo (POST), le ate completar o Content-Length.
+  int hdrEnd = request.indexOf("\r\n\r\n");
+  int contentLen = extractHeader(request, "Content-Length").toInt();
+  if (hdrEnd >= 0 && contentLen > 0) {
+    int bodyHave = request.length() - (hdrEnd + 4);
+    unsigned long tb = millis();
+    while (bodyHave < contentLen && millis() - tb < 600) {
+      while (listenerClient.available()) {
+        char c = listenerClient.read();
+        request += c;
+        bodyHave++;
+        if (request.length() > 8192) break;
+      }
+      if (!listenerClient.connected()) break;
+      delay(2);
+    }
+  }
+
+  String ip = listenerClient.remoteIP().toString();
+  String response;
+  bool captured = analyzeHttpRequest("HTTP", request, ip, response);
+  listenerClient.print(response);
+
+  // Mesmo sem credencial, registra o request HTTP completo no arquivo do SD.
+  if (!captured) {
+    Capture rec;
+    rec.uptime     = millis();
+    rec.protocol   = "HTTP";
+    rec.clientIP   = ip;
+    rec.scheme     = "Request (sem credencial)";
+    rec.rawRequest = request;
+    if (saveCaptureToSD(rec)) logLine("Request HTTP salvo no SD.");
+  }
+
+  // HTTP e sem estado aqui: fecha a conexao e aguarda a proxima.
+  listenerClient.stop();
+}
+
+// ============================================================================
+//  [WEBSOCKET] Listener WebSocket (porta padrao 81)  -- ETAPA 3
+// ----------------------------------------------------------------------------
+//  Captura credenciais em duas frentes (e guarda tudo em rawRequest):
+//    1. No handshake HTTP Upgrade: cabecalho Authorization / Cookie / token
+//       na query string.
+//    2. Na primeira mensagem (frame) apos o handshake: payload JSON/form com
+//       campos de login (ex.: {"user":"x","pass":"y"}).
+// ============================================================================
+
+// Extrai um valor de um JSON simples: "chave":"valor" ou "chave":valor.
+String extractJsonField(const String& src, const String& key) {
+  String needle = "\"" + key + "\"";
+  int k = src.indexOf(needle);
+  if (k < 0) return "";
+  int c = src.indexOf(':', k + needle.length());
+  if (c < 0) return "";
+  int s = c + 1;
+  while (s < (int)src.length() && (src[s] == ' ' || src[s] == '\t')) s++;
+  if (s >= (int)src.length()) return "";
+  if (src[s] == '"') {                         // valor entre aspas
+    int e = src.indexOf('"', s + 1);
+    if (e < 0) return "";
+    return src.substring(s + 1, e);
+  }
+  int e = s;                                   // valor sem aspas (numero/bool)
+  while (e < (int)src.length() && src[e] != ',' && src[e] != '}' &&
+         src[e] != ' ' && src[e] != '\r' && src[e] != '\n') e++;
+  return src.substring(s, e);
+}
+
+// Tenta extrair credenciais de um payload (JSON ou form) e preenche a captura.
+bool credsFromPayload(const String& payload) {
+  String u = extractJsonField(payload, "username");
+  if (!u.length()) u = extractJsonField(payload, "user");
+  if (!u.length()) u = extractJsonField(payload, "login");
+  String p = extractJsonField(payload, "password");
+  if (!p.length()) p = extractJsonField(payload, "pass");
+  if (!u.length() && !p.length()) {            // tenta form-urlencoded
+    u = firstFormField(payload, HTTP_USER_KEYS,
+                       sizeof(HTTP_USER_KEYS) / sizeof(HTTP_USER_KEYS[0]));
+    p = firstFormField(payload, HTTP_PASS_KEYS,
+                       sizeof(HTTP_PASS_KEYS) / sizeof(HTTP_PASS_KEYS[0]));
+  }
+  if (u.length() || p.length()) {
+    lastCapture.username = u;
+    lastCapture.password = p;
+    return true;
+  }
+  return false;
+}
+
+// Le um unico frame WebSocket do cliente e devolve o payload (desmascarado).
+String wsReadFrame(WiFiClient& client) {
+  unsigned long t0 = millis();
+  while (client.available() < 2 && client.connected() && millis() - t0 < 4000) delay(5);
+  if (client.available() < 2) return "";
+
+  uint8_t b0 = client.read();
+  uint8_t b1 = client.read();
+  bool masked = b1 & 0x80;
+  uint64_t len = b1 & 0x7F;
+
+  auto waitFor = [&](int n) {
+    unsigned long tt = millis();
+    while (client.available() < n && client.connected() && millis() - tt < 2000) delay(5);
+  };
+
+  if (len == 126) { waitFor(2); if (client.available() < 2) return "";
+                    len = (client.read() << 8) | client.read(); }
+  else if (len == 127) { waitFor(8); if (client.available() < 8) return "";
+                    len = 0; for (int i = 0; i < 8; i++) len = (len << 8) | client.read(); }
+
+  if (len > 4096) len = 4096;                  // limite de seguranca
+
+  uint8_t mask[4] = {0, 0, 0, 0};
+  if (masked) { waitFor(4); if (client.available() < 4) return "";
+                for (int i = 0; i < 4; i++) mask[i] = client.read(); }
+
+  String payload;
+  for (uint64_t i = 0; i < len; i++) {
+    waitFor(1);
+    if (!client.available()) break;
+    uint8_t c = client.read();
+    payload += char(masked ? (c ^ mask[i % 4]) : c);
+  }
+  (void)b0;
+  return payload;
+}
+
+/*
+ * Trata a comunicacao WebSocket. Faz o handshake HTTP Upgrade, completa com
+ * "101 Switching Protocols" e le a primeira mensagem em busca de credenciais.
+ */
+void handleWsListener() {
+  if (!listenerRunning || !listenerServer) return;
+
+  if (!listenerClient || !listenerClient.connected()) {
+    WiFiClient newClient = listenerServer->available();
+    if (newClient) {
+      listenerClient = newClient;
+      logLine("Conexao: " + listenerClient.remoteIP().toString());
+    }
+  }
+
+  if (!listenerClient || !listenerClient.connected()) return;
+  if (!listenerClient.available()) return;
+
+  // 1) Le o handshake (cabecalhos HTTP) ate "\r\n\r\n".
+  String request;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 800) {
+    while (listenerClient.available()) {
+      char c = listenerClient.read();
+      request += c;
+      if (request.length() > 4096) break;
+    }
+    if (request.indexOf("\r\n\r\n") >= 0) break;
+    if (!listenerClient.connected()) break;
+    delay(2);
+  }
+  if (request.length() == 0) return;
+
+  String ip  = listenerClient.remoteIP().toString();
+  String key = extractHeader(request, "Sec-WebSocket-Key");
+
+  // Se nao for um upgrade WebSocket valido, trata como HTTP normal (captura).
+  if (key.length() == 0) {
+    String response;
+    analyzeHttpRequest("WS", request, ip, response);
+    listenerClient.print(response);
+    listenerClient.stop();
+    return;
+  }
+
+  // Captura credenciais ja presentes no handshake (Authorization/cookie).
+  newCapture("WS", ip, request);
+  lastCapture.scheme = "Handshake";
+  String authLine = extractHeader(request, "Authorization");
+  String cookie   = extractHeader(request, "Cookie");
+  if (authLine.length()) {
+    fillCredsFromAuthLine(authLine);
+  } else if (cookie.length()) {
+    lastCapture.rawAuth = "Cookie: " + cookie;
+  }
+
+  // 2) Completa o handshake (101) para receber a primeira mensagem.
+  String accept = wsAcceptKey(key);
+  String resp;
+  resp  = "HTTP/1.1 101 Switching Protocols\r\n";
+  resp += "Upgrade: websocket\r\n";
+  resp += "Connection: Upgrade\r\n";
+  resp += "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+  listenerClient.print(resp);
+
+  // 3) Le a primeira mensagem e tenta extrair credenciais do payload.
+  String payload = wsReadFrame(listenerClient);
+  if (payload.length()) {
+    lastCapture.rawRequest += "\r\n--- WS FRAME ---\r\n" + payload;
+    if (credsFromPayload(payload) && lastCapture.scheme == "Handshake") {
+      lastCapture.scheme = "WS-Login";
+    }
+  }
+
+  // Houve credencial/token? (Authorization, cookie ou user/pass no frame)
+  bool captured = authLine.length() || cookie.length() ||
+                  lastCapture.username.length() || lastCapture.password.length();
+
+  if (captured) {
+    logLine("CREDENCIAL WS de " + ip + "!");   // fica na tela p/ salvar com 'S'
+  } else {
+    // Sem credencial: grava o request/handshake completo no SD e nao polui a tela.
+    if (saveCaptureToSD(lastCapture)) logLine("Request WS salvo no SD.");
+    lastCapture.valid = false;
+  }
+  listenerClient.stop();
+}
+
+// ============================================================================
+//  [TELNET] Listener Telnet multi-porta (lista CSV de portas)  -- ETAPA 6
+// ----------------------------------------------------------------------------
+//  Emula um prompt "login:/Password:" classico em VARIAS portas ao mesmo
+//  tempo (ex.: 80,554,22,443). Captura usuario e senha em texto puro,
+//  ignora a negociacao IAC e registra a porta em que a conexao chegou.
+// ============================================================================
+
+// Reinicia o estado da sessao Telnet.
+void telnetReset() {
+  telnetState  = TN_USER;
+  telnetUser   = "";
+  telnetLine   = "";
+  telnetActive = false;
+}
+
+void handleTelnetListener() {
+  if (!listenerRunning) return;
+
+  // Sem cliente ativo: varre todas as portas em busca de uma nova conexao.
+  if (!listenerClient || !listenerClient.connected()) {
+    for (int i = 0; i < mCount; i++) {
+      if (!mServers[i]) continue;
+      WiFiClient newClient = mServers[i]->available();
+      if (newClient) {
+        listenerClient = newClient;
+        activePort     = mPorts[i];
+        telnetReset();
+        telnetActive = true;
+        logLine("Conexao porta " + String(activePort) + ": " +
+                listenerClient.remoteIP().toString());
+        listenerClient.print("\r\nUbuntu 22.04 LTS\r\n");
+        listenerClient.print("login: ");
+        break;
+      }
+    }
+  }
+
+  if (!listenerClient || !listenerClient.connected()) return;
+  if (!telnetActive) return;
+
+  // Le os bytes disponiveis, removendo sequencias IAC (0xFF + 2 bytes).
+  while (listenerClient.available()) {
+    uint8_t c = listenerClient.read();
+    if (c == 0xFF) {                            // IAC: descarta o comando
+      if (listenerClient.available()) listenerClient.read();
+      if (listenerClient.available()) listenerClient.read();
+      continue;
+    }
+    if (c == '\r') continue;                    // ignora CR
+    if (c == '\n') {                            // fim de linha
+      if (telnetState == TN_USER) {
+        telnetUser  = telnetLine;
+        telnetLine  = "";
+        telnetState = TN_PASS;
+        listenerClient.print("Password: ");
+      } else {
+        // Capturou usuario + senha.
+        String ip = listenerClient.remoteIP().toString();
+        newCapture("Telnet", ip,
+                   "Porta: " + String(activePort) + "\r\nlogin: " + telnetUser +
+                   "\r\nPassword: " + telnetLine);
+        lastCapture.scheme   = "PlainText";
+        lastCapture.username = telnetUser;
+        lastCapture.password = telnetLine;
+        lastCapture.port     = String(activePort);
+        logLine("CREDENCIAL porta " + String(activePort) + " de " + ip + "!");
+        listenerClient.print("\r\nLogin incorrect\r\n");
+        delay(50);
+        listenerClient.stop();
+        telnetReset();
+      }
+      continue;
+    }
+    if (c == 0x08 || c == 0x7F) {               // backspace
+      if (telnetLine.length()) telnetLine.remove(telnetLine.length() - 1);
+      continue;
+    }
+    telnetLine += char(c);
+    if (telnetLine.length() > 128) telnetLine = "";   // anti-flood
+  }
+}
+
+// ============================================================================
+//  [ANYPORT] Detector de conexoes em varias portas  -- NOVO
+// ----------------------------------------------------------------------------
+//  Escuta um conjunto de portas (lista CSV) e registra QUALQUER tentativa de
+//  conexao, indicando a PORTA requisitada, o IP do cliente e os primeiros
+//  bytes enviados (banner grab). Tenta ainda extrair credenciais do banner.
+//  Cada conexao e tratada de imediato e encerrada para liberar sockets.
+// ============================================================================
+void handleAnyListener() {
+  if (!listenerRunning) return;
+
+  for (int i = 0; i < mCount; i++) {
+    if (!mServers[i]) continue;
+    WiFiClient client = mServers[i]->available();
+    if (!client) continue;
+
+    uint16_t dport = mPorts[i];
+    String   ip    = client.remoteIP().toString();
+    logLine("Conexao porta " + String(dport) + " de " + ip);
+
+    // Banner grab: le os bytes enviados nos primeiros ~400ms (se houver).
+    String banner;
+    unsigned long t0 = millis();
+    while (millis() - t0 < 400) {
+      while (client.available()) {
+        banner += char(client.read());
+        if (banner.length() > 1024) break;
+        t0 = millis();
+      }
+      if (banner.length() > 1024 || !client.connected()) break;
+      delay(5);
+    }
+
+    // Registra a tentativa como uma captura (porta requisitada em destaque).
+    newCapture("AnyPort", ip,
+               "Porta requisitada: " + String(dport) +
+               (banner.length() ? ("\r\nDados:\r\n" + banner) : "\r\n(sem dados)"));
+    lastCapture.scheme = "Conn:" + String(dport);
+    lastCapture.port   = String(dport);
+
+    // Se o cliente mandou algo, tenta extrair credenciais (HTTP/JSON/form).
+    String authLine = extractHeader(banner, "Authorization");
+    if (authLine.length()) {
+      fillCredsFromAuthLine(authLine);
+    } else {
+      credsFromPayload(banner);   // preenche username/password se achar
+    }
+
+    // Detector: grava AUTOMATICAMENTE toda tentativa de conexao no SD.
+    if (saveCaptureToSD(lastCapture)) logLine("Tentativa porta " + String(dport) + " salva!");
+    else                              logLine("Tentativa porta " + String(dport) + "!");
+    client.stop();
+  }
+}
+
+// ============================================================================
+//  [HTTPS] Listener HTTPS (porta padrao 443)  -- ETAPA 4
+// ----------------------------------------------------------------------------
+//  Servidor TLS via mbedTLS sobre o socket aceito pelo WiFiServer. Apos o
+//  handshake, reutiliza a mesma analise do HTTP (Basic/Digest/form).
+// ============================================================================
+
+// Callbacks de I/O do mbedTLS operando direto no socket lwIP (BIO).
+static int tlsBioSend(void* ctx, const unsigned char* buf, size_t len) {
+  int fd = (int)(intptr_t)ctx;
+  int r = ::send(fd, buf, len, 0);
+  return (r < 0) ? MBEDTLS_ERR_NET_SEND_FAILED : r;
+}
+static int tlsBioRecv(void* ctx, unsigned char* buf, size_t len) {
+  int fd = (int)(intptr_t)ctx;
+  int r = ::recv(fd, buf, len, 0);
+  if (r < 0) return MBEDTLS_ERR_NET_RECV_FAILED;
+  if (r == 0) return MBEDTLS_ERR_SSL_CONN_EOF;
+  return r;
+}
+
+// Inicializa o contexto TLS global (carrega cert/chave). Chamado em startListener.
+bool initTLS() {
+  if (tlsReady) return true;
+  mbedtls_x509_crt_init(&tlsCert);
+  mbedtls_pk_init(&tlsKey);
+  mbedtls_entropy_init(&tlsEntropy);
+  mbedtls_ctr_drbg_init(&tlsDrbg);
+  mbedtls_ssl_config_init(&tlsConf);
+
+  if (mbedtls_ctr_drbg_seed(&tlsDrbg, mbedtls_entropy_func, &tlsEntropy,
+                            (const unsigned char*)"honeypot-tls", 12) != 0) return false;
+  if (mbedtls_x509_crt_parse(&tlsCert, (const unsigned char*)TLS_CERT_PEM,
+                             sizeof(TLS_CERT_PEM)) != 0) return false;
+  if (mbedtls_pk_parse_key(&tlsKey, (const unsigned char*)TLS_KEY_PEM,
+                           sizeof(TLS_KEY_PEM), NULL, 0,
+                           mbedtls_ctr_drbg_random, &tlsDrbg) != 0) return false;
+  if (mbedtls_ssl_config_defaults(&tlsConf, MBEDTLS_SSL_IS_SERVER,
+                                  MBEDTLS_SSL_TRANSPORT_STREAM,
+                                  MBEDTLS_SSL_PRESET_DEFAULT) != 0) return false;
+  mbedtls_ssl_conf_rng(&tlsConf, mbedtls_ctr_drbg_random, &tlsDrbg);
+  mbedtls_ssl_conf_authmode(&tlsConf, MBEDTLS_SSL_VERIFY_NONE);
+  if (mbedtls_ssl_conf_own_cert(&tlsConf, &tlsCert, &tlsKey) != 0) return false;
+
+  tlsReady = true;
+  return true;
+}
+
+// Libera o contexto TLS global.
+void freeTLS() {
+  if (!tlsReady) return;
+  mbedtls_ssl_config_free(&tlsConf);
+  mbedtls_x509_crt_free(&tlsCert);
+  mbedtls_pk_free(&tlsKey);
+  mbedtls_ctr_drbg_free(&tlsDrbg);
+  mbedtls_entropy_free(&tlsEntropy);
+  tlsReady = false;
+}
+
+void handleHttpsListener() {
+  if (!listenerRunning || !listenerServer || !tlsReady) return;
+
+  WiFiClient client = listenerServer->available();
+  if (!client) return;
+
+  String ip = client.remoteIP().toString();
+  int fd = client.fd();
+  // Garante socket bloqueante com timeout de recepcao (handshake estavel).
+  struct timeval tv; tv.tv_sec = 5; tv.tv_usec = 0;
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  int fl = ::fcntl(fd, F_GETFL, 0);
+  ::fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+
+  mbedtls_ssl_context ssl;
+  mbedtls_ssl_init(&ssl);
+  bool ok = (mbedtls_ssl_setup(&ssl, &tlsConf) == 0);
+  if (ok) {
+    mbedtls_ssl_set_bio(&ssl, (void*)(intptr_t)fd, tlsBioSend, tlsBioRecv, NULL);
+
+    int hs;
+    while ((hs = mbedtls_ssl_handshake(&ssl)) != 0) {
+      if (hs != MBEDTLS_ERR_SSL_WANT_READ && hs != MBEDTLS_ERR_SSL_WANT_WRITE) { ok = false; break; }
+    }
+  }
+
+  if (ok) {
+    // Le o request descriptografado (cabecalhos + corpo via Content-Length).
+    String request;
+    unsigned char buf[512];
+    unsigned long t0 = millis();
+    while (millis() - t0 < 2000) {
+      int n = mbedtls_ssl_read(&ssl, buf, sizeof(buf));
+      if (n > 0) { for (int i = 0; i < n; i++) request += char(buf[i]);
+                   t0 = millis(); if (request.length() > 8192) break; }
+      else if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) { delay(2); }
+      else break;
+      if (request.indexOf("\r\n\r\n") >= 0) {
+        int contentLen = extractHeader(request, "Content-Length").toInt();
+        int hdrEnd = request.indexOf("\r\n\r\n");
+        if (contentLen == 0 || (int)request.length() - (hdrEnd + 4) >= contentLen) break;
+      }
+    }
+
+    if (request.length()) {
+      String response;
+      bool captured = analyzeHttpRequest("HTTPS", request, ip, response);
+      mbedtls_ssl_write(&ssl, (const unsigned char*)response.c_str(), response.length());
+
+      // Mesmo sem credencial, registra o request HTTPS completo no SD.
+      if (!captured) {
+        Capture rec;
+        rec.uptime     = millis();
+        rec.protocol   = "HTTPS";
+        rec.clientIP   = ip;
+        rec.scheme     = "Request (sem credencial)";
+        rec.rawRequest = request;
+        if (saveCaptureToSD(rec)) logLine("Request HTTPS salvo no SD.");
+      }
+    }
+    mbedtls_ssl_close_notify(&ssl);
+  } else {
+    logLine("TLS handshake falhou: " + ip);
+  }
+
+  mbedtls_ssl_free(&ssl);
+  client.stop();
+}
+
+// ============================================================================
+//  [SSH] Listener SSH (porta padrao 22)  -- ETAPA 5
+// ----------------------------------------------------------------------------
+//  Usa o LibSSH-ESP32 (bloqueante) em uma task dedicada. Aceita autenticacao
+//  por senha, captura usuario+senha e NEGA o login (para induzir novas
+//  tentativas). A captura e entregue a UI por flag + buffers.
+// ============================================================================
+
+// Loop de autenticacao de uma sessao: captura a primeira senha tentada.
+static void sshCaptureSession(ssh_session session, const String& ip) {
+  ssh_message message;
+  int attempts = 0;
+  do {
+    message = ssh_message_get(session);
+    if (!message) break;
+    if (ssh_message_type(message) == SSH_REQUEST_AUTH &&
+        ssh_message_subtype(message) == SSH_AUTH_METHOD_PASSWORD) {
+      const char* u = ssh_message_auth_user(message);
+      const char* p = ssh_message_auth_password(message);
+      sshCapUser = u ? String(u) : "";
+      sshCapPass = p ? String(p) : "";
+      sshCapIP   = ip;
+      sshHasCapture = true;                     // sinaliza a thread de UI
+      attempts++;
+    }
+    // Sempre nega, mantendo apenas senha como metodo aceito.
+    ssh_message_auth_set_methods(message, SSH_AUTH_METHOD_PASSWORD);
+    ssh_message_reply_default(message);
+    ssh_message_free(message);
+  } while (attempts < 3);
+}
+
+// Task do servidor SSH: vive enquanto sshShouldRun for verdadeiro.
+static void sshServerTask(void* pv) {
+  libssh_begin();
+
+  ssh_bind sshbind = ssh_bind_new();
+  ssh_key  hostkey = NULL;
+  if (ssh_pki_generate(SSH_KEYTYPE_ED25519, 0, &hostkey) != SSH_OK) {
+    logLine("SSH: falha ao gerar host key");
+    ssh_bind_free(sshbind);
+    sshShouldRun = false; sshTaskHandle = NULL;
+    vTaskDelete(NULL);
+    return;
+  }
+  ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_BINDPORT_STR, String(sshPort).c_str());
+  ssh_bind_options_set(sshbind, SSH_BIND_OPTIONS_IMPORT_KEY, hostkey);  // posse transferida
+
+  if (ssh_bind_listen(sshbind) < 0) {
+    logLine("SSH: erro ao escutar porta");
+    ssh_bind_free(sshbind);
+    sshShouldRun = false; sshTaskHandle = NULL;
+    vTaskDelete(NULL);
+    return;
+  }
+  sshBindHandle = sshbind;
+  logLine("SSH ativo na porta " + String(sshPort));
+
+  while (sshShouldRun) {
+    ssh_session session = ssh_new();
+    int r = ssh_bind_accept(sshbind, session);   // bloqueante
+    if (!sshShouldRun) { ssh_free(session); break; }
+    if (r == SSH_OK) {
+      String ip = "ssh-client";
+      if (ssh_handle_key_exchange(session) == SSH_OK) {
+        sshCaptureSession(session, ip);
+      }
+      ssh_disconnect(session);
+    }
+    ssh_free(session);
+  }
+
+  sshBindHandle = NULL;
+  ssh_bind_free(sshbind);
+  ssh_finalize();
+  sshTaskHandle = NULL;
+  vTaskDelete(NULL);
+}
+
+// Inicia a task do servidor SSH.
+void startSshTask(uint16_t port) {
+  if (sshTaskHandle) return;
+  sshPort       = port;
+  sshShouldRun  = true;
+  sshHasCapture = false;
+  // Stack generoso: libssh + cripto exigem bastante pilha.
+  xTaskCreatePinnedToCore(sshServerTask, "sshd", 16384, NULL,
+                          tskIDLE_PRIORITY + 2, &sshTaskHandle, 0);
+}
+
+// Sinaliza parada e fecha o socket de escuta para destravar o accept.
+void stopSshTask() {
+  sshShouldRun = false;
+  if (sshBindHandle) ssh_bind_free(sshBindHandle);  // fecha o fd e destrava accept
+  // A task se auto-destroi ao sair do laco.
+  unsigned long t0 = millis();
+  while (sshTaskHandle && millis() - t0 < 2000) delay(20);
+}
+
+// Chamada no loop principal: transfere a captura feita pela task SSH.
+void handleSshListener() {
+  if (sshHasCapture) {
+    newCapture("SSH", sshCapIP, "user=" + sshCapUser + "\npass=" + sshCapPass);
+    lastCapture.scheme   = "Password";
+    lastCapture.username = sshCapUser;
+    lastCapture.password = sshCapPass;
+    sshHasCapture = false;
+    logLine("CREDENCIAL SSH!");
+  }
+}
+
+// Despachante de protocolo (chamado pelo loop).
+void handleActiveListener() {
+  switch (selectedProtocol) {
+    case PROTO_RTSP:   handleRtspListener();  break;
+    case PROTO_HTTP:   handleHttpListener();  break;
+    case PROTO_WS:     handleWsListener();    break;
+    case PROTO_HTTPS:  handleHttpsListener(); break;
+    case PROTO_SSH:    handleSshListener();   break;
+    case PROTO_TELNET: handleTelnetListener();break;
+    case PROTO_ANY:    handleAnyListener();   break;
+  }
+}
+
+// ============================================================================
+//  [UI] Interface grafica - drawUI() e telas
+// ----------------------------------------------------------------------------
+//  Layout base (240x135, fonte 6x8 px): cabecalho no topo, corpo no meio,
+//  barra de dicas/ajuda na base.
+// ============================================================================
+
+// Indice do campo em edicao na Tela 1 (0=SSID, 1=Senha, 2=Gateway).
+int netField = 0;
+// Foco na Tela 2: 0 = lista de protocolos, 1 = campo de porta.
+int protoFocus = 0;
+
+// Desenha um cabecalho padrao com titulo.
+void drawHeader(const String& title) {
+  M5Cardputer.Display.fillRect(0, 0, SCR_W, 14, TFT_DARKGREEN);
+  M5Cardputer.Display.setTextColor(TFT_WHITE, TFT_DARKGREEN);
+  M5Cardputer.Display.setTextSize(1);
+  M5Cardputer.Display.setCursor(3, 3);
+  M5Cardputer.Display.print(title);
+}
+
+// Desenha a barra de dicas na base da tela.
+void drawHints(const String& hints) {
+  M5Cardputer.Display.fillRect(0, SCR_H - 11, SCR_W, 11, TFT_NAVY);
+  M5Cardputer.Display.setTextColor(TFT_CYAN, TFT_NAVY);
+  M5Cardputer.Display.setTextSize(1);
+  M5Cardputer.Display.setCursor(3, SCR_H - 10);
+  M5Cardputer.Display.print(hints);
+}
+
+// Desenha um campo "rotulo: valor", destacando se estiver selecionado.
+void drawField(int y, const String& label, const String& value, bool selected) {
+  uint16_t fg = selected ? TFT_BLACK  : TFT_WHITE;
+  uint16_t bg = selected ? TFT_YELLOW : TFT_BLACK;
+  M5Cardputer.Display.fillRect(0, y, SCR_W, 12, bg);
+  M5Cardputer.Display.setTextColor(fg, bg);
+  M5Cardputer.Display.setCursor(3, y + 2);
+  M5Cardputer.Display.print(label + value);
+  if (selected) M5Cardputer.Display.print("_");  // cursor de edicao
+}
+
+// ----- Tela 1: Configuracao de Rede (SoftAP) -------------------------------
+void drawNetworkScreen() {
+  drawHeader(T(T_NET_TITLE));
+  M5Cardputer.Display.setTextSize(1);
+
+  drawField(17, T(T_SSID), cfgSSID,    netField == 0);
+  drawField(29, T(T_PASS), cfgPass,    netField == 1);
+  drawField(41, T(T_GW),   cfgGateway, netField == 2);
+  drawField(53, T(T_LANG), String(langName(uiLang)), netField == 3);
+
+  // Range DHCP sugerido (somente leitura).
+  M5Cardputer.Display.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
+  M5Cardputer.Display.setCursor(3, 68);
+  M5Cardputer.Display.print(String(T(T_DHCP)) + dhcpStart + " ~ " + dhcpEnd);
+
+  M5Cardputer.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  M5Cardputer.Display.setCursor(3, 80);
+  M5Cardputer.Display.print(T(T_DHCP_NOTE));
+
+  drawHints(T(T_HINT_NET));
+}
+
+// ----- Tela 2: Selecao de Protocolo ----------------------------------------
+void drawProtocolScreen() {
+  drawHeader(T(T_PROTO_TITLE));
+  M5Cardputer.Display.setTextSize(1);
+
+  int y = 16;
+  for (int i = 0; i < PROTO_COUNT; i++) {
+    bool sel = (i == selectedProtocol) && (protoFocus == 0);
+    uint16_t fg, bg;
+    if (sel)                          { fg = TFT_BLACK;    bg = TFT_YELLOW; }
+    else if (protocolList[i].enabled) { fg = TFT_WHITE;    bg = TFT_BLACK;  }
+    else                              { fg = TFT_DARKGREY; bg = TFT_BLACK;  }
+
+    M5Cardputer.Display.fillRect(0, y, 150, 10, bg);
+    M5Cardputer.Display.setTextColor(fg, bg);
+    M5Cardputer.Display.setCursor(3, y + 1);
+    String line = String(protocolList[i].enabled ? "[*] " : "[ ] ") + protocolList[i].name;
+    if (i == PROTO_ANY) line = T(T_ANYPORT);
+    if (!protocolList[i].enabled) line += T(T_SOON);
+    M5Cardputer.Display.print(line);
+    y += 11;
+  }
+
+  // Campo de porta(s) em largura total, abaixo da lista.
+  bool multi = (selectedProtocol == PROTO_TELNET || selectedProtocol == PROTO_ANY);
+  bool portSel = (protoFocus == 1);
+  uint16_t pfg = portSel ? TFT_BLACK : TFT_WHITE;
+  uint16_t pbg = portSel ? TFT_YELLOW : TFT_BLACK;
+  M5Cardputer.Display.fillRect(0, y + 1, SCR_W, 11, pbg);
+  M5Cardputer.Display.setTextColor(pfg, pbg);
+  M5Cardputer.Display.setCursor(3, y + 2);
+  M5Cardputer.Display.print(String(multi ? T(T_PORTS) : T(T_PORT)) +
+                            cfgPort + (portSel ? "_" : ""));
+
+  drawHints(T(T_HINT_PROTO));
+}
+
+// ----- Tela 3: Dashboard do Listener ---------------------------------------
+void drawDashboardScreen() {
+  drawHeader(T(T_DASH_TITLE));
+  M5Cardputer.Display.setTextSize(1);
+
+  // Status do SoftAP e clientes conectados.
+  M5Cardputer.Display.setTextColor(TFT_WHITE, TFT_BLACK);
+  M5Cardputer.Display.setCursor(3, 17);
+  M5Cardputer.Display.print("AP:" + cfgSSID + " " + WiFi.softAPIP().toString());
+  M5Cardputer.Display.setCursor(3, 27);
+  M5Cardputer.Display.print(protocolList[selectedProtocol].name +
+                            String(":") + cfgPort +
+                            "  " + T(T_CLIENTS) + String(WiFi.softAPgetStationNum()));
+
+  // Estado do cartao SD.
+  M5Cardputer.Display.setCursor(3, 37);
+  if (sdReady) {
+    M5Cardputer.Display.setTextColor(TFT_GREEN, TFT_BLACK);
+    M5Cardputer.Display.print(T(T_SD_OK));
+  } else {
+    M5Cardputer.Display.setTextColor(TFT_RED, TFT_BLACK);
+    M5Cardputer.Display.print(T(T_SD_MISSING));
+  }
+
+  // Area de captura em destaque OU area de log.
+  if (lastCapture.valid) {
+    M5Cardputer.Display.fillRect(0, 48, SCR_W, 64, TFT_MAROON);
+    M5Cardputer.Display.setTextColor(TFT_WHITE, TFT_MAROON);
+    M5Cardputer.Display.setCursor(3, 50);
+    M5Cardputer.Display.print(String(T(T_CAPTURE)) + lastCapture.scheme + ")");
+    M5Cardputer.Display.setCursor(3, 62);
+    M5Cardputer.Display.print("IP  : " + lastCapture.clientIP +
+                              (lastCapture.port.length() ? ("  P:" + lastCapture.port) : ""));
+    M5Cardputer.Display.setCursor(3, 74);
+    M5Cardputer.Display.print("User: " + lastCapture.username);
+    M5Cardputer.Display.setCursor(3, 86);
+    M5Cardputer.Display.print("Pass: " + lastCapture.password);
+    M5Cardputer.Display.setCursor(3, 98);
+    M5Cardputer.Display.setTextColor(lastCapture.saved ? TFT_GREEN : TFT_YELLOW, TFT_MAROON);
+    M5Cardputer.Display.print(lastCapture.saved ? T(T_SAVED) : T(T_SAVE_PROMPT));
+  } else {
+    // Log normal (aguardando conexoes).
+    M5Cardputer.Display.setTextColor(TFT_GREEN, TFT_BLACK);
+    int y = 50;
+    for (int i = 0; i < LOG_LINES; i++) {
+      M5Cardputer.Display.setCursor(3, y);
+      M5Cardputer.Display.print(logAt(i));
+      y += 10;
+    }
+  }
+
+  drawHints(T(T_HINT_DASH));
+}
+
+// Despachante principal de desenho. Limpa a tela e chama a sub-tela atual.
+void drawUI() {
+  M5Cardputer.Display.fillScreen(TFT_BLACK);
+  switch (currentScreen) {
+    case SCREEN_NETWORK:   drawNetworkScreen();   break;
+    case SCREEN_PROTOCOL:  drawProtocolScreen();  break;
+    case SCREEN_DASHBOARD: drawDashboardScreen(); break;
+  }
+  needRedraw = false;
+}
+
+// ============================================================================
+//  [SOFTAP] Sobe o ponto de acesso Wi-Fi com IP/Gateway configurados
+// ============================================================================
+void startSoftAP() {
+  IPAddress gw, subnet(255, 255, 255, 0);
+  if (!gw.fromString(cfgGateway)) gw = IPAddress(192, 168, 4, 1);
+
+  WiFi.mode(WIFI_AP);
+  // O IP do AP e o proprio Gateway; o DHCP do ESP32 distribui a faixa local.
+  WiFi.softAPConfig(gw, gw, subnet);
+  bool ok = WiFi.softAP(cfgSSID.c_str(), cfgPass.c_str());
+
+  logLine(ok ? ("AP no ar: " + WiFi.softAPIP().toString())
+             : "Falha ao subir AP!");
+}
+
+// ============================================================================
+//  [KEYBOARD] Leitura do teclado - handleKeyboard()
+// ----------------------------------------------------------------------------
+//  Captura uma unica acao por pressionamento (debounce via isChange()).
+//  Despacha conforme a tela atual.
+// ============================================================================
+
+// Acrescenta os caracteres digitados a um campo, com filtro opcional.
+// mode: 0=qualquer, 1=somente digitos, 2=digitos e ponto (IP), 3=digitos e virgula
+void appendChars(String& field, const std::vector<char>& word, int mode) {
+  for (char c : word) {
+    if (mode == 1 && !isDigit(c)) continue;                 // somente digitos
+    if (mode == 2 && !(isDigit(c) || c == '.')) continue;   // IP: digitos e ponto
+    if (mode == 3 && !(isDigit(c) || c == ',')) continue;   // lista de portas
+    field += c;
+  }
+}
+
+void handleKeyboard() {
+  if (!M5Cardputer.Keyboard.isChange()) return;
+  if (!M5Cardputer.Keyboard.isPressed()) return;
+
+  Keyboard_Class::KeysState st = M5Cardputer.Keyboard.keysState();
+
+  switch (currentScreen) {
+
+    // ------------------- TELA 1: CONFIGURACAO DE REDE ---------------------
+    case SCREEN_NETWORK: {
+      if (st.tab) {
+        netField = (netField + 1) % 4;       // SSID/Senha/Gateway/Idioma
+      } else if (st.del) {
+        if (netField == 0 && cfgSSID.length())    cfgSSID.remove(cfgSSID.length() - 1);
+        if (netField == 1 && cfgPass.length())    cfgPass.remove(cfgPass.length() - 1);
+        if (netField == 2 && cfgGateway.length()) cfgGateway.remove(cfgGateway.length() - 1);
+        if (netField == 2) updateDhcpRange();
+      } else if (netField == 3 && (st.space || !st.word.empty())) {
+        uiLang = (uiLang + 1) % LANG_COUNT;  // alterna EN/PT/ES no campo Idioma
+      } else if (st.enter) {
+        saveConfig();                        // persiste no SD (se disponivel)
+        currentScreen = SCREEN_PROTOCOL;     // avanca para selecao de protocolo
+      } else if (!st.word.empty()) {
+        if (netField == 0) appendChars(cfgSSID, st.word, 0);
+        if (netField == 1) appendChars(cfgPass, st.word, 0);
+        if (netField == 2) { appendChars(cfgGateway, st.word, 2); updateDhcpRange(); }
+      }
+      needRedraw = true;
+      break;
+    }
+
+    // ------------------- TELA 2: SELECAO DE PROTOCOLO ---------------------
+    case SCREEN_PROTOCOL: {
+      if (st.word.size() && st.word[0] == '`') {   // backtick = voltar
+        currentScreen = SCREEN_NETWORK;
+      } else if (st.tab) {
+        protoFocus = (protoFocus + 1) % 2;          // alterna lista <-> porta
+      } else if (st.space && protoFocus == 0) {
+        // Percorre a lista de protocolos e ajusta a porta padrao.
+        selectedProtocol = (selectedProtocol + 1) % PROTO_COUNT;
+        if (selectedProtocol == PROTO_TELNET)      cfgPort = TELNET_DEFAULT_PORTS;
+        else if (selectedProtocol == PROTO_ANY)    cfgPort = ANYPORT_DEFAULT_PORTS;
+        else                                       cfgPort = String(protocolList[selectedProtocol].defPort);
+      } else if (st.del && protoFocus == 1) {
+        if (cfgPort.length()) cfgPort.remove(cfgPort.length() - 1);
+      } else if (!st.word.empty() && protoFocus == 1) {
+        // Telnet/AnyPort aceitam lista (digitos + virgula); demais so digitos.
+        bool multi = (selectedProtocol == PROTO_TELNET || selectedProtocol == PROTO_ANY);
+        appendChars(cfgPort, st.word, multi ? 3 : 1);
+      } else if (st.enter) {
+        // Inicia o listener apenas se o protocolo escolhido estiver ativo.
+        if (!protocolList[selectedProtocol].enabled) {
+          logLine(String(protocolList[selectedProtocol].name) + " indisponivel.");
+        } else {
+          saveConfig();                      // persiste protocolo/porta no SD
+          startSoftAP();
+          startListener();
+          currentScreen = SCREEN_DASHBOARD;
+        }
+      }
+      needRedraw = true;
+      break;
+    }
+
+    // ------------------- TELA 3: DASHBOARD --------------------------------
+    case SCREEN_DASHBOARD: {
+      bool keyS     = (!st.word.empty() && (st.word[0] == 's' || st.word[0] == 'S'));
+      bool keyBack  = (!st.word.empty() && st.word[0] == '`');
+
+      if (keyBack) {
+        // Para o listener e volta para a selecao de protocolo.
+        stopListener();
+        WiFi.softAPdisconnect(true);
+        currentScreen = SCREEN_PROTOCOL;
+      } else if ((keyS || st.enter) && lastCapture.valid && !lastCapture.saved) {
+        // Salva a captura atual no cartao SD.
+        if (saveCaptureToSD(lastCapture)) {
+          lastCapture.saved = true;
+          logLine("Captura salva no SD.");
+        } else {
+          logLine("ERRO: SD ausente/falhou!");
+        }
+      }
+      needRedraw = true;
+      break;
+    }
+  }
+}
+
+// ============================================================================
+//  [CORE] setup() e loop()
+// ============================================================================
+void setup() {
+  // Inicializa o Cardputer (tela, teclado, etc.).
+  auto cfg = M5.config();
+  M5Cardputer.begin(cfg);
+  M5Cardputer.Display.setRotation(1);          // paisagem 240x135
+  M5Cardputer.Display.setTextSize(1);
+
+  // Monta o SD, carrega configuracoes salvas e calcula o range DHCP.
+  initSD();
+  loadConfig();             // aplica SSID/Senha/Gateway/Protocolo/Porta/Idioma
+  updateDhcpRange();
+  logLine("Honeypot pronto.");
+
+  // Comeca na tela de configuracao de rede.
+  currentScreen = SCREEN_NETWORK;
+  needRedraw = true;
+}
+
+void loop() {
+  // Atualiza o estado dos perifericos (obrigatorio para o teclado).
+  M5Cardputer.update();
+
+  // Trata entrada do usuario.
+  handleKeyboard();
+
+  // Executa a logica do listener somente no dashboard.
+  if (currentScreen == SCREEN_DASHBOARD) {
+    handleActiveListener();
+
+    // Redesenho periodico para refletir clientes/uptime mesmo sem teclas.
+    static unsigned long lastTick = 0;
+    if (millis() - lastTick > 700) { lastTick = millis(); needRedraw = true; }
+  }
+
+  // Redesenha apenas quando necessario.
+  if (needRedraw) drawUI();
+
+  delay(5);  // alivia a CPU sem prejudicar a responsividade
+}
+
