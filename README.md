@@ -162,6 +162,8 @@ HoneypotCardputer/
 ├── HoneypotCardputer.bin     # App binary (for the M5Launcher)
 ├── README.md                 # This file
 ├── CHANGELOG.md              # Version / stage history
+├── .github/workflows/
+│   └── release.yml           # CI: builds + publishes a release on each version tag
 ├── examples/
 │   └── mocks.yaml            # Sample mock file (copy to /Honeypot/ on the SD)
 └── docs/

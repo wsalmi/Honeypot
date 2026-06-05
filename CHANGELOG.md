@@ -19,6 +19,9 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   bitmap, with the `HONEYPOT` / `Credential Listener` title (visual identity).
 - **Documentation, in English**: rewritten `README.md` and `docs/*`, new
   `docs/MOCKS.md` and `docs/M5_STORE_PUBLISHING.md`, plus this changelog.
+- **CI release workflow** (`.github/workflows/release.yml`): on each `v*` tag whose
+  commit is contained in the default branch, it compiles with `huge_app` and publishes
+  a GitHub Release with the app-only and merged binaries.
 
 ### Changed
 - `analyzeHttpRequest()` now consults the mock engine (`findMock`/`buildMockHttpResponse`)

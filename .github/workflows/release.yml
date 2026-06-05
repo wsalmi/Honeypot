@@ -1,0 +1,121 @@
+name: Build and Release
+
+# Dispara quando uma tag (ex.: v1.0.0) e enviada ao repositorio.
+# So gera a release se a tag apontar para um commit contido na branch
+# padrao do repositorio (master/main), conforme solicitado.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # necessario para criar a release e anexar binarios
+
+env:
+  FQBN: esp32:esp32:m5stack_cardputer:PartitionScheme=huge_app
+  ESP32_CORE_VERSION: 3.3.5
+  M5CARDPUTER_VERSION: 1.1.1
+  LIBSSH_VERSION: 5.7.0
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1) Verifica se a tag foi criada a partir da branch padrao (master/main).
+  # ---------------------------------------------------------------------------
+  verify-branch:
+    runs-on: ubuntu-latest
+    outputs:
+      on_default: ${{ steps.check.outputs.on_default }}
+    steps:
+      - name: Checkout (historico completo)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verifica se o commit da tag esta na branch padrao
+        id: check
+        run: |
+          BR="${{ github.event.repository.default_branch }}"
+          echo "Branch padrao do repositorio: $BR"
+          git fetch origin "$BR"
+          if git merge-base --is-ancestor "${{ github.sha }}" "origin/$BR"; then
+            echo "Tag ${{ github.ref_name }} contida em $BR -> prosseguindo."
+            echo "on_default=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Tag ${{ github.ref_name }} NAO esta contida em $BR. Release ignorada."
+            echo "on_default=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ---------------------------------------------------------------------------
+  # 2) Compila o firmware e publica a release com os binarios.
+  # ---------------------------------------------------------------------------
+  build-and-release:
+    needs: verify-branch
+    if: needs.verify-branch.outputs.on_default == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instala o arduino-cli
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Instala o core ESP32
+        run: |
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls \
+            https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install "esp32:esp32@${ESP32_CORE_VERSION}"
+
+      - name: Instala as bibliotecas
+        run: |
+          arduino-cli lib install "M5Cardputer@${M5CARDPUTER_VERSION}"
+          arduino-cli lib install "LibSSH-ESP32@${LIBSSH_VERSION}"
+
+      - name: Compila o firmware (huge_app)
+        run: |
+          arduino-cli compile \
+            --fqbn "${FQBN}" \
+            --output-dir ./dist \
+            .
+
+      - name: Prepara os artefatos da release
+        run: |
+          TAG="${{ github.ref_name }}"
+          mkdir -p release
+          # Binario app-only (instalacao via M5Launcher / M5Burner USER CUSTOM).
+          cp ./dist/HoneypotCardputer.ino.bin \
+             "release/HoneypotCardputer-${TAG}.bin"
+          # Imagem completa (bootloader + tabela de particao + app) p/ esptool em 0x0.
+          cp ./dist/HoneypotCardputer.ino.merged.bin \
+             "release/HoneypotCardputer-${TAG}-merged.bin"
+          ls -la release
+
+      - name: Cria a GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Honeypot Cardputer ${{ github.ref_name }}"
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ## Honeypot Cardputer ${{ github.ref_name }}
+
+            Firmware para o M5Stack Cardputer (ESP32-S3) compilado com particao `huge_app`.
+
+            ### Arquivos
+            - `HoneypotCardputer-${{ github.ref_name }}.bin` — binario **app-only**
+              (instalacao via **M5Launcher** ou **M5Burner / USER CUSTOM**).
+            - `HoneypotCardputer-${{ github.ref_name }}-merged.bin` — **imagem completa**
+              (bootloader + tabela de particao + app). Grave com `esptool` no offset `0x0`.
+
+            ### Gravacao rapida (esptool)
+            ```bash
+            esptool.py --chip esp32s3 write_flash 0x0 \
+              HoneypotCardputer-${{ github.ref_name }}-merged.bin
+            ```
+
+            Consulte `docs/BUILD_AND_FLASH.md` para detalhes.
+          files: |
+            release/HoneypotCardputer-${{ github.ref_name }}.bin
+            release/HoneypotCardputer-${{ github.ref_name }}-merged.bin

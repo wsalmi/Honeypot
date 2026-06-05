@@ -95,6 +95,31 @@ arduino-cli upload \
 
 ---
 
+## Automated releases (GitHub Actions)
+
+The repo ships a workflow at `.github/workflows/release.yml` that **builds the firmware
+and publishes a GitHub Release** whenever a version tag is pushed.
+
+- **Trigger:** pushing a tag matching `v*` (e.g. `v1.0.0`).
+- **Guard:** the release is only created if the tagged commit is contained in the
+  repository's **default branch** (master/main) — tags off a side branch are skipped.
+- **Toolchain:** pins `esp32:esp32`, `M5Cardputer` and `LibSSH-ESP32` to the validated
+  versions and compiles with `PartitionScheme=huge_app`.
+- **Artifacts attached:** `HoneypotCardputer-<tag>.bin` (app-only, for M5Launcher/M5Burner)
+  and `HoneypotCardputer-<tag>-merged.bin` (full image, for esptool at `0x0`).
+
+Cut a release from the default branch:
+
+```bash
+git checkout main           # or master
+git pull
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The workflow then compiles and creates the release with auto-generated notes. It needs
+no extra secrets (it uses the built-in `GITHUB_TOKEN` with `contents: write`).
+
 ## Post-flash verification
 
 - The device shows the **pixel-art splash** for ~1 s, then **Screen 1 — NETWORK**.
