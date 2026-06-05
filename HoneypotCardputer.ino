@@ -146,6 +146,25 @@ struct Capture {
 Capture lastCapture;
 
 // ----------------------------------------------------------------------------
+// [MOCKS] Respostas "mockadas" carregadas de /Honeypot/mocks.yaml
+// ----------------------------------------------------------------------------
+//  Permitem que o honeypot responda como um servico real em rotas especificas.
+//  O formato dos blocos espelha capturas.txt para facilitar replicar uma
+//  resposta a partir de um request capturado. Atualmente aplicado a HTTP/HTTPS.
+// ----------------------------------------------------------------------------
+#define MAX_MOCKS 12
+struct Mock {
+  String protocol;   // "HTTP" / "HTTPS"
+  String path;       // "/echo" (use "*" como curinga para qualquer rota)
+  String method;     // opcional: "GET"/"POST" ("" = qualquer metodo)
+  String status;     // ex.: "200 OK" (vazio => "200 OK")
+  String headers;    // linhas de cabecalho de resposta (separadas por '\n')
+  String payload;    // corpo da resposta
+};
+Mock mocks[MAX_MOCKS];
+int  mockCount = 0;
+
+// ----------------------------------------------------------------------------
 // [I18N] Idioma da UI. Padrao EN (assumido quando nada e informado no .conf).
 // ----------------------------------------------------------------------------
 enum Lang { LANG_EN = 0, LANG_PT, LANG_ES, LANG_COUNT };
@@ -203,6 +222,7 @@ const char* langName(int l) {
 #define DIR_HONEYPOT  "/Honeypot"
 #define PATH_CAPTURES "/Honeypot/capturas.txt"
 #define PATH_CONFIG   "/honeypot.conf"
+#define PATH_MOCKS    "/Honeypot/mocks.yaml"
 
 // ----------------------------------------------------------------------------
 // [SD] Estado do cartao MicroSD
@@ -593,6 +613,99 @@ bool saveConfig() {
 }
 
 // ============================================================================
+//  [MOCKS] Carrega respostas mockadas de /Honeypot/mocks.yaml
+// ----------------------------------------------------------------------------
+//  Formato de cada bloco (espelha capturas.txt). Multiplos blocos no arquivo,
+//  separados por uma linha de "===" (igual ao separador das capturas):
+//
+//    ============================================================
+//    Protocolo   : HTTP
+//    Path        : /echo
+//    Method      : GET            (opcional - vazio = qualquer metodo)
+//    Status      : 200 OK         (opcional - padrao "200 OK")
+//    ------------------ HEADERS ---------------------------------
+//    Content-Type: application/json
+//    Server: nginx
+//    ------------------ PAYLOAD ---------------------------------
+//    {"message":"hello"}
+//    ------------------------------------------------------------
+//    ============================================================
+//
+//  Headers/Payload tambem aceitam forma curta de uma linha:
+//    Headers : Content-Type: text/plain
+//    Payload : OK
+// ============================================================================
+int loadMocks() {
+  mockCount = 0;
+  if (!sdReady) return 0;
+  if (!SD.exists(PATH_MOCKS)) return 0;
+  File f = SD.open(PATH_MOCKS, FILE_READ);
+  if (!f) return 0;
+
+  int  mode    = 0;        // 0=campos, 1=headers (multilinha), 2=payload (multilinha)
+  bool inBlock = false;
+  Mock cur;
+
+  // Salva o bloco corrente no array (se valido) e reinicia o estado.
+  auto commit = [&]() {
+    if (inBlock && cur.protocol.length() && cur.path.length() && mockCount < MAX_MOCKS)
+      mocks[mockCount++] = cur;
+    cur = Mock();
+    inBlock = false;
+    mode = 0;
+  };
+
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    if (line.endsWith("\r")) line.remove(line.length() - 1);  // so o CR (preserva o resto)
+    String t = line; t.trim();
+
+    // Separador de bloco "====": fecha o anterior e abre um novo.
+    if (t.startsWith("====")) { commit(); inBlock = true; continue; }
+
+    // Separadores "----": alternam para a secao HEADERS/PAYLOAD ou encerram-na.
+    if (t.startsWith("----")) {
+      String u = t; u.toUpperCase();
+      if      (u.indexOf("HEADERS") >= 0) mode = 1;
+      else if (u.indexOf("PAYLOAD") >= 0) mode = 2;
+      else                                mode = 0;   // linha tracejada de fechamento
+      continue;
+    }
+
+    if (mode == 1) {                                  // dentro da secao HEADERS
+      if (line.length()) { cur.headers += line; cur.headers += "\n"; }
+      continue;
+    }
+    if (mode == 2) {                                  // dentro da secao PAYLOAD
+      cur.payload += line; cur.payload += "\n";
+      continue;
+    }
+
+    // mode == 0: pares "Chave : Valor".
+    if (t.length() == 0 || t[0] == '#') continue;     // ignora comentarios/linhas vazias
+    int c = line.indexOf(':');
+    if (c < 0) continue;
+    String key = line.substring(0, c);  key.trim(); key.toLowerCase();
+    String val = line.substring(c + 1); val.trim();
+    // Remove aspas opcionais ("...").
+    if (val.length() >= 2 && val.startsWith("\"") && val.endsWith("\""))
+      val = val.substring(1, val.length() - 1);
+
+    inBlock = true;                                   // bloco implicito (sem "====")
+    if      (key == "protocolo" || key == "protocol") cur.protocol = val;
+    else if (key == "path")                           cur.path     = val;
+    else if (key == "method"    || key == "metodo")   cur.method   = val;
+    else if (key == "status")                         cur.status   = val;
+    else if (key == "headers"   && val.length())    { cur.headers += val; cur.headers += "\n"; }
+    else if (key == "payload"   && val.length())    { cur.payload += val; cur.payload += "\n"; }
+  }
+  commit();
+  f.close();
+  logLine("Mocks carregados: " + String(mockCount));
+  return mockCount;
+}
+
+// ============================================================================
 //  [RTSP] Listener RTSP (porta padrao 554)
 // ----------------------------------------------------------------------------
 //  Fluxo do honeypot:
@@ -614,6 +727,9 @@ void startListener() {
   if (port == 0) port = protocolList[selectedProtocol].defPort;
 
   runningProtocol = selectedProtocol;
+
+  // (Re)carrega os mocks do SD para refletir edicoes feitas no mocks.yaml.
+  loadMocks();
 
   // SSH roda em task propria (libssh gerencia o proprio socket de escuta).
   if (selectedProtocol == PROTO_SSH) {
@@ -959,6 +1075,68 @@ String buildHttpOk() {
   return resp;
 }
 
+// --- Suporte a respostas "mockadas" (mocks.yaml) para HTTP/HTTPS ------------
+
+// Extrai o metodo e o path (sem query string) da linha de request HTTP.
+void parseRequestLine(const String& request, String& method, String& path) {
+  int e = request.indexOf("\r\n");
+  String line = (e >= 0) ? request.substring(0, e) : request;
+  int sp1 = line.indexOf(' ');
+  if (sp1 < 0) { method = ""; path = "/"; return; }
+  int sp2 = line.indexOf(' ', sp1 + 1);
+  method = line.substring(0, sp1);
+  String target = (sp2 >= 0) ? line.substring(sp1 + 1, sp2) : line.substring(sp1 + 1);
+  int q = target.indexOf('?');
+  path = (q >= 0) ? target.substring(0, q) : target;
+  if (path.length() == 0) path = "/";
+}
+
+// Procura um mock compativel com (protocolo, metodo, path). "*" = curinga de rota.
+const Mock* findMock(const char* proto, const String& method, const String& path) {
+  for (int i = 0; i < mockCount; i++) {
+    const Mock& m = mocks[i];
+    if (!m.protocol.equalsIgnoreCase(proto)) continue;
+    if (m.method.length() && !m.method.equalsIgnoreCase(method)) continue;
+    if (m.path == "*" || m.path == path) return &m;
+  }
+  return nullptr;
+}
+
+// true se a lista de cabecalhos (linhas separadas por '\n') ja contem "name:".
+static bool headersHave(const String& headers, const char* name) {
+  String hh = "\n" + headers; hh.toLowerCase();
+  String key = "\n" + String(name) + ":"; key.toLowerCase();
+  return hh.indexOf(key) >= 0;
+}
+
+// Monta a resposta HTTP a partir de um mock (status + headers + payload).
+String buildMockHttpResponse(const Mock& m) {
+  String status = m.status.length() ? m.status : "200 OK";
+  String body   = m.payload;
+  String resp   = "HTTP/1.1 " + status + "\r\n";
+
+  // Cabecalhos definidos no mock (uma linha de header por linha do bloco).
+  int start = 0;
+  while (start < (int)m.headers.length()) {
+    int nl = m.headers.indexOf('\n', start);
+    String hline = (nl >= 0) ? m.headers.substring(start, nl) : m.headers.substring(start);
+    hline.trim();
+    if (hline.length()) resp += hline + "\r\n";
+    if (nl < 0) break;
+    start = nl + 1;
+  }
+
+  // Garante cabecalhos essenciais quando o autor do mock nao os definiu.
+  if (!headersHave(m.headers, "Content-Length"))
+    resp += "Content-Length: " + String(body.length()) + "\r\n";
+  if (!headersHave(m.headers, "Connection"))
+    resp += "Connection: close\r\n";
+
+  resp += "\r\n";
+  resp += body;
+  return resp;
+}
+
 /*
  * Analisa um request HTTP completo (cabecalhos + corpo), captura credenciais
  * (Basic/Digest ou formulario POST) e devolve a resposta a enviar.
@@ -992,8 +1170,21 @@ bool analyzeHttpRequest(const char* proto, const String& request,
     }
   }
 
-  if (captured) { logLine("CREDENCIAL de " + ip + "!"); response = buildHttpOk(); }
-  else          { logLine("401 " + String(proto) + " -> " + ip); response = buildHttp401(); }
+  if (captured) logLine("CREDENCIAL de " + ip + "!");
+
+  // Resposta "mockada" (mocks.yaml) tem prioridade quando casa rota/protocolo.
+  String method, path;
+  parseRequestLine(request, method, path);
+  const Mock* m = findMock(proto, method, path);
+  if (m) {
+    response = buildMockHttpResponse(*m);
+    logLine("MOCK " + path + " -> " + ip);
+  } else if (captured) {
+    response = buildHttpOk();
+  } else {
+    logLine("401 " + String(proto) + " -> " + ip);
+    response = buildHttp401();
+  }
   return captured;
 }
 
@@ -1791,6 +1982,88 @@ void drawDashboardScreen() {
   drawHints(T(T_HINT_DASH));
 }
 
+// ----------------------------------------------------------------------------
+// [SPLASH] Tela de abertura (~1s) com a figura de um pote de mel em pixelart.
+// ----------------------------------------------------------------------------
+//  A arte e desenhada a partir de um "bitmap" de caracteres, cada caractere
+//  vira um bloco quadrado (pixel) escalado na tela. Identidade visual do app.
+// ----------------------------------------------------------------------------
+void drawSplash() {
+  auto& d = M5Cardputer.Display;
+
+  // Mapa de cores (paleta tipo "mel/ambar") para cada caractere da arte.
+  const uint16_t cOut  = d.color565( 70,  40,   5);  // o = contorno marrom
+  const uint16_t cRim  = d.color565(165, 100,  20);  // r = aro/tampa
+  const uint16_t cPot  = d.color565(235, 150,  35);  // p = corpo ambar
+  const uint16_t cShd  = d.color565(180, 110,  15);  // d = sombra (lado direito)
+  const uint16_t cHon  = d.color565(255, 205,  60);  // h = mel (faixa clara)
+  const uint16_t cBee  = d.color565(255, 200,  30);  // b = abelha (amarelo)
+  const uint16_t cBlk  = d.color565( 25,  25,  25);  // k = listra preta
+  const uint16_t cWng  = d.color565(205, 230, 255);  // w = asa
+
+  // Figura: pote de mel com pegador (drip) no topo e uma abelha ao lado.
+  static const char* art[] = {
+    "          oo          ",
+    "          oo     wbw  ",
+    "         ohho   wbkbw ",
+    "         ohho    wbw  ",
+    "   orrrrrrrrrrrrrro   ",
+    "   orrrrrrrrrrrrrro   ",
+    "   oppppppppppppddo   ",
+    "   oppppppppppppddo   ",
+    "   oppppppppppppddo   ",
+    "   ohhhhhhhhhhhhhho   ",
+    "   ohhhhhhhhhhhhhho   ",
+    "   oppppppppppppddo   ",
+    "   oppppppppppppddo   ",
+    "    oppppppppppddo    ",
+    "     oooooooooooo     "
+  };
+  const int rows = sizeof(art) / sizeof(art[0]);
+  int maxw = 0;
+  for (int r = 0; r < rows; r++) { int l = strlen(art[r]); if (l > maxw) maxw = l; }
+
+  const int px = 5;                       // tamanho de cada "pixel" da arte
+  const int gw = maxw * px, gh = rows * px;
+  const int ox = (SCR_W - gw) / 2;
+  const int oy = 14;
+
+  d.fillScreen(TFT_BLACK);
+  for (int r = 0; r < rows; r++) {
+    int len = strlen(art[r]);
+    for (int c = 0; c < len; c++) {
+      uint16_t col; bool on = true;
+      switch (art[r][c]) {
+        case 'o': col = cOut; break;
+        case 'r': col = cRim; break;
+        case 'p': col = cPot; break;
+        case 'd': col = cShd; break;
+        case 'h': col = cHon; break;
+        case 'b': col = cBee; break;
+        case 'k': col = cBlk; break;
+        case 'w': col = cWng; break;
+        default:  on  = false; break;     // espaco = transparente
+      }
+      if (on) d.fillRect(ox + c * px, oy + r * px, px, px, col);
+    }
+  }
+
+  // Titulo e subtitulo (identidade visual).
+  d.setTextSize(2);
+  d.setTextColor(cHon, TFT_BLACK);
+  String title = "HONEYPOT";
+  d.setCursor((SCR_W - (int)title.length() * 12) / 2, oy + gh + 6);
+  d.print(title);
+
+  d.setTextSize(1);
+  d.setTextColor(TFT_DARKGREY, TFT_BLACK);
+  String sub = "Credential Listener";
+  d.setCursor((SCR_W - (int)sub.length() * 6) / 2, oy + gh + 24);
+  d.print(sub);
+
+  delay(1000);                            // exibe por ~1 segundo
+}
+
 // Despachante principal de desenho. Limpa a tela e chama a sub-tela atual.
 void drawUI() {
   M5Cardputer.Display.fillScreen(TFT_BLACK);
@@ -1935,9 +2208,13 @@ void setup() {
   M5Cardputer.Display.setRotation(1);          // paisagem 240x135
   M5Cardputer.Display.setTextSize(1);
 
+  // Identidade visual: splash pixelart por ~1s antes de abrir a UI.
+  drawSplash();
+
   // Monta o SD, carrega configuracoes salvas e calcula o range DHCP.
   initSD();
   loadConfig();             // aplica SSID/Senha/Gateway/Protocolo/Porta/Idioma
+  loadMocks();              // carrega respostas mockadas (/Honeypot/mocks.yaml)
   updateDhcpRange();
   logLine("Honeypot pronto.");
 

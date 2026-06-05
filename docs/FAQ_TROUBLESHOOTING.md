@@ -1,104 +1,120 @@
-# FAQ e Solução de Problemas
+# FAQ and Troubleshooting
 
-## Compilação
+## Build
 
 **`error: 'Capture' does not name a type`**
-A geração automática de protótipos do Arduino criou o protótipo de uma função que usa
-`Capture` antes da definição do `struct`. Garanta que o bloco **I18N** (e qualquer
-função que referencie `Capture`) venha **depois** de `struct Capture`. Já está
-corrigido no projeto.
+Arduino's auto-prototype generation created a prototype for a function using `Capture`
+before the `struct` was defined. Make sure the **I18N** block (and any function
+referencing `Capture`/`Mock`) comes **after** those struct definitions. Already fixed in
+the project.
 
 **`multiple definition of 'protocols'`**
-Conflito de símbolo com o `lwIP` (componente PPP). O array global foi renomeado para
-`protocolList`. Não use a variável global `protocols`.
+Symbol clash with `lwIP` (PPP component). The global array was renamed to `protocolList`.
+Do not use a global named `protocols`.
 
 **`MBEDTLS_ERR_NET_SEND_FAILED` / `..._RECV_FAILED` undeclared**
-Falta `#include <mbedtls/net_sockets.h>`. Já incluído no `.ino`.
+Missing `#include <mbedtls/net_sockets.h>`. Already included in the `.ino`.
 
 **`text section exceeds available space` / `Sketch too big`**
-A partição padrão é pequena. Compile com `PartitionScheme=huge_app` (ver
-[COMPILACAO_E_GRAVACAO.md](COMPILACAO_E_GRAVACAO.md)).
+The default partition is too small. Compile with `PartitionScheme=huge_app` (see
+[BUILD_AND_FLASH.md](BUILD_AND_FLASH.md)).
 
-**`LibSSH-ESP32` não encontrada / erros de SSH**
-Instale `arduino-cli lib install "LibSSH-ESP32"` (versão validada: 5.7.0).
-
----
-
-## Gravação
-
-**M5Launcher trava ou recusa o `.bin`**
-A partição APP do device pode ser menor que o app (~1.4 MB). Grave a **imagem
-completa** (`...merged.bin`) com esptool em `0x0` uma vez para aplicar `huge_app`;
-depois o launcher volta a aceitar o app‑only.
-
-**A porta serial não aparece**
-Entre em modo bootloader: segure **G0** e conecte o USB (ou reset), solte e regrave.
-Verifique o cabo (alguns são só de carga) e os drivers USB‑CDC.
-
-**Gravou mas a tela fica preta**
-Confirme `setRotation(1)` (paisagem) e que o FQBN é `m5stack_cardputer`. Faça reset.
+**`LibSSH-ESP32` not found / SSH errors**
+Install it: `arduino-cli lib install "LibSSH-ESP32"` (validated version: 5.7.0).
 
 ---
 
-## Cartão SD
+## Flashing
 
-**`SD: MISSING - insert card!` no Dashboard**
-- Reinsira o cartão (clique).
+**M5Launcher hangs or refuses the `.bin`**
+The device's APP partition may be smaller than the app (~1.49 MB). Flash the **full
+image** (`...merged.bin`) with esptool at `0x0` once to apply `huge_app`; afterwards the
+launcher accepts the app-only binary again.
+
+**The serial port doesn't show up**
+Enter bootloader mode: hold **G0** and plug in USB (or reset), release and re-flash.
+Check the cable (some are charge-only) and USB-CDC drivers.
+
+**Flashed but the screen is black**
+Confirm `setRotation(1)` (landscape) and that the FQBN is `m5stack_cardputer`. Reset the device.
+
+---
+
+## SD card
+
+**`SD: MISSING - insert card!` on the Dashboard**
+- Reseat the card (click).
 - Use **FAT32** (≤ 32 GB).
-- O leitor usa SPI `SCK=40, MISO=39, MOSI=14, CS=12`; cartões muito rápidos/grandes
-  podem falhar — teste outro.
-- O firmware **funciona sem SD**, mas não persiste nada.
+- The reader uses SPI `SCK=40, MISO=39, MOSI=14, CS=12`; very fast/large cards may fail —
+  try another.
+- The firmware **works without an SD**, but persists nothing.
 
-**`/Honeypot` ou `capturas.txt` não aparecem**
-São criados na inicialização do SD e antes da primeira gravação. Se o cartão entrou
-depois do boot, reinicie ou reentre na tela que confirma config.
+**`/Honeypot` or `capturas.txt` don't appear**
+They are created at SD init and before the first save. If the card was inserted after
+boot, restart or re-enter the screen that confirms config.
 
-**Configuração não persiste**
-`honeypot.conf` só é salvo ao **confirmar** (ENTER) as telas de Rede/Protocolo e se o
-SD estiver presente.
-
----
-
-## Operação / Rede
-
-**Não consigo ver/conectar no Wi‑Fi**
-- SSID/gateway corretos? Senha **≥ 8 caracteres** (senão o AP fica aberto, mas alguns
-  dispositivos estranham).
-- O AP só sobe ao **iniciar o listener** (entrar no Dashboard).
-
-**Conectei mas nada é capturado**
-- O cliente precisa falar o **protocolo certo na porta certa**. Ex.: para HTTP, acesse
-  `http://192.168.4.1:80/`. Para RTSP, use um player RTSP na 554.
-- Muitos clientes só enviam credenciais **após o desafio 401** — repita a tentativa.
-
-**HTTPS dá erro de certificado no cliente**
-Esperado: o certificado é **self‑signed**. Aceite o aviso/prossiga para que o
-handshake conclua e o request seja capturado.
-
-**UI "congela" por 1–2 s**
-- **HTTPS:** handshake TLS é bloqueante (timeout 5 s).
-- **SSH:** start gera a host key ED25519 (~1–2 s). Comportamento normal.
-
-**Telnet/AnyPort não abrem todas as portas**
-Limite de `MAX_PORTS = 8` (restrição de sockets do lwIP). Portas além disso na lista
-são ignoradas. Reduza a lista.
+**Configuration doesn't persist**
+`honeypot.conf` is only saved when you **confirm** (ENTER) the Network/Protocol screens
+and an SD card is present.
 
 ---
 
-## Idioma
+## Mocks
 
-**A UI está em inglês e quero PT/ES**
-Mude o campo **Lang** na Tela 1 (`SPACE` cicla EN/PT/ES) e confirme, ou edite
-`lang=PT` em `/honeypot.conf`. Valor inválido cai para `EN`.
+**My mock isn't applied**
+- The file must be at `/Honeypot/mocks.yaml` and the SD present.
+- Mocks are loaded at boot and at each listener start — go **back** (`` ` ``) and start
+  again to reload after editing.
+- Check the **protocol** (HTTPS needs `Protocolo: HTTPS`) and the **exact path** (query
+  strings are ignored; use `*` for a catch-all).
+- Watch the Dashboard log for `MOCK <path> -> <ip>` to confirm a hit.
+- Up to **12 mocks** are loaded (`MAX_MOCKS`); extras are ignored.
+
+**The body is truncated / Content-Length looks wrong**
+If you set `Content-Length` yourself it is **not** recalculated. Omit it to let the
+firmware compute it, or make sure your value matches the payload exactly.
 
 ---
 
-## Dados capturados
+## Operation / Network
 
-**O horário das capturas não bate**
-`Uptime (ms)` é tempo desde o boot (não há RTC). Anote o horário do boot para
-correlacionar.
+**I can't see/connect to the Wi-Fi**
+- Correct SSID/gateway? Password **8+ characters** (otherwise the AP is open, which some
+  devices dislike).
+- The AP only comes up when you **start the listener** (entering the Dashboard).
 
-**Onde ficam os dados?**
-`/Honeypot/capturas.txt` (capturas) e `/honeypot.conf` (config), na raiz do SD.
-Trate como dados sensíveis — ver [SEGURANCA_E_LEGAL.md](SEGURANCA_E_LEGAL.md).
+**Connected but nothing is captured**
+- The client must speak the **right protocol on the right port**. E.g. for HTTP, visit
+  `http://192.168.4.1:80/`. For RTSP, use an RTSP player on 554.
+- Many clients only send credentials **after the 401 challenge** — retry the attempt.
+
+**HTTPS shows a certificate error on the client**
+Expected: the certificate is **self-signed**. Accept the warning/proceed so the
+handshake completes and the request is captured.
+
+**The UI "freezes" for 1–2 s**
+- **HTTPS:** the TLS handshake is blocking (5 s timeout).
+- **SSH:** startup generates the ED25519 host key (~1–2 s). This is normal.
+
+**Telnet/AnyPort doesn't open all ports**
+`MAX_PORTS = 8` limit (lwIP socket restriction). Ports beyond that in the list are
+ignored. Shorten the list.
+
+---
+
+## Language
+
+**The UI is in English and I want PT/ES**
+Change the **Lang** field on Screen 1 (`SPACE` cycles EN/PT/ES) and confirm, or edit
+`lang=PT` in `/honeypot.conf`. An invalid value falls back to `EN`.
+
+---
+
+## Captured data
+
+**The capture time doesn't match the clock**
+`Uptime (ms)` is time since boot (there is no RTC). Note the boot time to correlate.
+
+**Where is the data stored?**
+`/Honeypot/capturas.txt` (captures) and `/honeypot.conf` (config), at the SD root. Treat
+it as sensitive data — see [SECURITY_AND_LEGAL.md](SECURITY_AND_LEGAL.md).

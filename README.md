@@ -1,103 +1,131 @@
-# Honeypot Cardputer — Multiprotocolo (Credential Listener)
+# Honeypot Cardputer — Multi-Protocol Credential Listener
 
-Firmware portátil em C++ (Arduino) para o **M5Stack Cardputer (ESP32‑S3)** que cria
-um Wi‑Fi SoftAP e levanta *listeners* de protocolos que exigem autenticação. Toda
-tentativa de autenticação (usuário, senha, hashes, tokens) é **extraída, exibida na
-tela LCD e gravada em texto puro no cartão MicroSD**.
+Portable C++ (Arduino) firmware for the **M5Stack Cardputer (ESP32-S3)** that brings
+up a Wi-Fi SoftAP and stands up protocol *listeners* that require authentication.
+Every authentication attempt (username, password, hashes, tokens) is **extracted,
+shown on the LCD, and stored as plain text on the MicroSD card**.
 
-> ⚠️ **Aviso ético/legal:** ferramenta de **pesquisa e defesa** (honeypot). Use
-> **somente** em redes/equipamentos próprios ou com autorização explícita. Capturar
-> credenciais de terceiros sem consentimento é ilegal. Veja
-> [docs/SEGURANCA_E_LEGAL.md](docs/SEGURANCA_E_LEGAL.md).
-
----
-
-## Índice
-
-- [Visão geral](#visão-geral)
-- [Recursos](#recursos)
-- [Protocolos suportados](#protocolos-suportados)
-- [Hardware e bibliotecas](#hardware-e-bibliotecas)
-- [Início rápido](#início-rápido)
-- [Estrutura do projeto](#estrutura-do-projeto)
-- [Documentação completa](#documentação-completa)
-- [Licença e uso](#licença-e-uso)
+> ⚠️ **Ethical / legal notice:** this is a **research and defense** tool (honeypot).
+> Use it **only** on your own networks/equipment or with explicit authorization.
+> Capturing third-party credentials without consent is illegal. See
+> [docs/SECURITY_AND_LEGAL.md](docs/SECURITY_AND_LEGAL.md).
 
 ---
 
-## Visão geral
+## Table of contents
 
-O dispositivo expõe um **SoftAP** (Access Point Wi‑Fi) com SSID, senha e IP de
-Gateway configuráveis. O operador escolhe um **protocolo** e uma **porta** (ou lista
-de portas) e o firmware sobe um *listener* que força autenticação. Ao receber a
-tentativa, as credenciais são parseadas, mostradas em destaque no LCD e podem ser
-gravadas (manual ou automaticamente, conforme o modo) em
-`/Honeypot/capturas.txt` no MicroSD.
-
-Fluxo de uso em três telas:
-
-1. **Rede (SoftAP)** — SSID, senha, gateway, idioma e range DHCP sugerido.
-2. **Protocolo** — seleção do protocolo + porta(s).
-3. **Dashboard** — status do AP, clientes conectados, log e captura em destaque.
+- [Overview](#overview)
+- [Features](#features)
+- [Supported protocols](#supported-protocols)
+- [Mocked responses](#mocked-responses)
+- [Hardware and libraries](#hardware-and-libraries)
+- [Quick start](#quick-start)
+- [Project layout](#project-layout)
+- [Full documentation](#full-documentation)
+- [License and use](#license-and-use)
 
 ---
 
-## Recursos
+## Overview
 
-- 🔌 **SoftAP configurável** (SSID/senha/gateway) com **sugestão automática de range DHCP**.
-- 🎯 **7 modos de escuta**: RTSP, HTTP, WebSocket, HTTPS, SSH, Telnet e **AnyPort**.
-- 🧲 **Telnet multi‑porta** — escuta várias portas ao mesmo tempo (ex.: `80,554,22,443`).
-- 🛰️ **AnyPort** — detector que escuta um conjunto de portas e registra **qualquer
-  tentativa de conexão indicando a porta requisitada** (+ IP e banner).
-- 💾 **Gravação em texto puro** no MicroSD (`/Honeypot/capturas.txt`), incluindo o
-  **request completo** (cabeçalhos + corpo / handshake / diálogo).
-- ⚙️ **Persistência de configuração** em `/honeypot.conf` (carrega no boot, salva o
-  que foi digitado).
-- 🌐 **UI multilíngue**: **EN (padrão)**, **PT** e **ES** — escolhível no `.conf` ou no device.
-- 🔐 **TLS real** no HTTPS (mbedTLS + certificado self‑signed embutido) e **SSH real**
-  (LibSSH‑ESP32, host key ED25519).
-- 🖥️ Interface e leitura de teclado totalmente nativas do Cardputer.
+The device exposes a **SoftAP** (Wi-Fi access point) with configurable SSID, password
+and gateway IP. The operator picks a **protocol** and a **port** (or list of ports) and
+the firmware starts a *listener* that forces authentication. When an attempt arrives,
+credentials are parsed, highlighted on the LCD, and can be saved (manually or
+automatically, depending on the mode) to `/Honeypot/capturas.txt` on the MicroSD card.
+
+A 1-second pixel-art **splash screen** is shown at boot, followed by a three-screen flow:
+
+1. **Network (SoftAP)** — SSID, password, gateway, language and suggested DHCP range.
+2. **Protocol** — protocol selection + port(s).
+3. **Dashboard** — AP status, connected clients, log, and highlighted capture.
 
 ---
 
-## Protocolos suportados
+## Features
 
-| Modo | Porta padrão | O que captura |
+- 🔌 **Configurable SoftAP** (SSID/password/gateway) with **automatic DHCP range suggestion**.
+- 🎯 **7 listener modes**: RTSP, HTTP, WebSocket, HTTPS, SSH, Telnet and **AnyPort**.
+- 🧲 **Multi-port Telnet** — listens on several ports at once (e.g. `80,554,22,443`).
+- 🛰️ **AnyPort** — detector that listens on a set of ports and logs **every connection
+  attempt with the requested port** (+ client IP and banner).
+- 🪄 **Mocked responses** — craft realistic replies per route via `/Honeypot/mocks.yaml`
+  (same format as `capturas.txt`, so you can replicate captured traffic). See
+  [Mocked responses](#mocked-responses).
+- 💾 **Plain-text logging** to MicroSD (`/Honeypot/capturas.txt`), including the
+  **full request** (headers + body / handshake / dialog).
+- ⚙️ **Config persistence** in `/honeypot.conf` (loaded at boot, saves what you type).
+- 🌐 **Multilingual UI**: **EN (default)**, **PT** and **ES** — chosen in the `.conf` or on the device.
+- 🔐 **Real TLS** for HTTPS (mbedTLS + embedded self-signed certificate) and **real SSH**
+  (LibSSH-ESP32, ED25519 host key).
+- 🎨 **Pixel-art splash screen** as visual identity.
+- 🖥️ Native Cardputer display and keyboard handling.
+
+---
+
+## Supported protocols
+
+| Mode | Default port | What it captures |
 |------|:---:|---|
-| **RTSP** | 554 | Desafio `401` Basic/Digest; decodifica Basic em texto claro |
-| **HTTP** | 80 | Basic/Digest + formulário `POST`; registra todo request |
-| **WebSocket** | 81 | Handshake (Authorization/Cookie) + 1ª mensagem (JSON/form) |
-| **HTTPS** | 443 | TLS real; mesma análise do HTTP sobre o canal cifrado |
-| **SSH** | 22 | Auth por senha via LibSSH; captura usuário+senha |
-| **Telnet** | 23 / lista | Prompt `login:/Password:` em **várias portas** |
-| **AnyPort** | lista | **Qualquer** conexão; registra a **porta requisitada** + banner |
+| **RTSP** | 554 | `401` Basic/Digest challenge; decodes Basic to clear text |
+| **HTTP** | 80 | Basic/Digest + `POST` form login; logs the whole request |
+| **WebSocket** | 81 | Handshake (Authorization/Cookie) + first message (JSON/form) |
+| **HTTPS** | 443 | Real TLS; same analysis as HTTP over the encrypted channel |
+| **SSH** | 22 | Password auth via LibSSH; captures username + password |
+| **Telnet** | 23 / list | `login:/Password:` prompt across **multiple ports** |
+| **AnyPort** | list | **Any** connection; logs the **requested port** + banner |
 
-Detalhes de cada um em [docs/PROTOCOLOS.md](docs/PROTOCOLOS.md).
-
----
-
-## Hardware e bibliotecas
-
-- **Placa:** M5Stack Cardputer (ESP32‑S3, 8 MB flash)
-- **Core:** `esp32:esp32` 3.3.5 (Arduino‑ESP32)
-- **Bibliotecas:** `M5Cardputer` 1.1.1 (+ `M5Unified` 0.2.11, `M5GFX` 0.2.17),
-  `LibSSH-ESP32` 5.7.0, e as nativas `WiFi`, `FS`, `SD`, `SPI`, `mbedTLS`.
-- **Partição:** `huge_app` (3 MB APP / 8 MB flash).
-
-Leitor MicroSD (SPI): `SCK=40`, `MISO=39`, `MOSI=14`, `CS=12`.
+Per-protocol details in [docs/PROTOCOLS.md](docs/PROTOCOLS.md).
 
 ---
 
-## Início rápido
+## Mocked responses
 
-### 1) Instalar dependências (uma vez)
+You can make the honeypot reply like a real service on specific routes by dropping a
+`mocks.yaml` file in `/Honeypot/` on the SD card. The block format mirrors
+`capturas.txt`, so you can copy a captured request and turn it into a canned response:
+
+```yaml
+============================================================
+Protocolo   : HTTP
+Path        : /echo
+Status      : 200 OK
+------------------ HEADERS ---------------------------------
+Content-Type: application/json
+------------------ PAYLOAD ---------------------------------
+{"message":"echo","ok":true}
+------------------------------------------------------------
+============================================================
+```
+
+A ready-to-use sample lives in [`examples/mocks.yaml`](examples/mocks.yaml). Full
+reference in [docs/MOCKS.md](docs/MOCKS.md).
+
+---
+
+## Hardware and libraries
+
+- **Board:** M5Stack Cardputer (ESP32-S3, 8 MB flash)
+- **Core:** `esp32:esp32` 3.3.5 (Arduino-ESP32)
+- **Libraries:** `M5Cardputer` 1.1.1 (+ `M5Unified` 0.2.11, `M5GFX` 0.2.17),
+  `LibSSH-ESP32` 5.7.0, plus the bundled `WiFi`, `FS`, `SD`, `SPI`, `mbedTLS`.
+- **Partition:** `huge_app` (3 MB APP / 8 MB flash).
+
+MicroSD reader (SPI): `SCK=40`, `MISO=39`, `MOSI=14`, `CS=12`.
+
+---
+
+## Quick start
+
+### 1) Install dependencies (once)
 
 ```bash
 arduino-cli core install esp32:esp32
-arduino-cli lib install "M5Cardputer"   # puxa M5Unified, M5GFX e LibSSH-ESP32
+arduino-cli lib install "M5Cardputer"     # pulls M5Unified and M5GFX
+arduino-cli lib install "LibSSH-ESP32"
 ```
 
-### 2) Compilar
+### 2) Build
 
 ```bash
 arduino-cli compile \
@@ -105,70 +133,77 @@ arduino-cli compile \
   --export-binaries .
 ```
 
-### 3) Gravar
+### 3) Flash
 
-- **Via M5Launcher (SD):** copie `HoneypotCardputer.bin` para o cartão e selecione no launcher.
-- **Via USB (esptool / imagem única):**
+- **Via M5Launcher (SD):** copy `HoneypotCardputer.bin` to the card and pick it in the launcher.
+- **Via USB (esptool / single image):**
 
 ```bash
 esptool.py --chip esp32s3 --port /dev/cu.usbmodem* write_flash 0x0 \
   build/esp32.esp32.m5stack_cardputer/HoneypotCardputer.ino.merged.bin
 ```
 
-- **Via arduino-cli (upload direto):**
+- **Via arduino-cli (direct upload):**
 
 ```bash
 arduino-cli upload --fqbn esp32:esp32:m5stack_cardputer:PartitionScheme=huge_app \
   --port /dev/cu.usbmodemXXXX .
 ```
 
-Passo a passo detalhado em [docs/COMPILACAO_E_GRAVACAO.md](docs/COMPILACAO_E_GRAVACAO.md).
+Step-by-step in [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md).
 
 ---
 
-## Estrutura do projeto
+## Project layout
 
 ```
 HoneypotCardputer/
-├── HoneypotCardputer.ino     # Firmware (arquivo único, modular e comentado)
-├── HoneypotCardputer.bin     # Binário de app (para o M5Launcher)
-├── README.md                 # Este arquivo
-├── CHANGELOG.md              # Histórico de versões/etapas
+├── HoneypotCardputer.ino     # Firmware (single, modular, commented file)
+├── HoneypotCardputer.bin     # App binary (for the M5Launcher)
+├── README.md                 # This file
+├── CHANGELOG.md              # Version / stage history
+├── examples/
+│   └── mocks.yaml            # Sample mock file (copy to /Honeypot/ on the SD)
 └── docs/
-    ├── USO.md                       # Telas, navegação e teclado
-    ├── PROTOCOLOS.md                # Comportamento de cada listener
-    ├── CONFIGURACAO.md              # honeypot.conf, SD e formato das capturas
-    ├── ARQUITETURA.md               # Módulos, fluxo de dados e memória
-    ├── COMPILACAO_E_GRAVACAO.md     # Build, partição, launcher, esptool
-    ├── SEGURANCA_E_LEGAL.md         # Uso ético/legal
-    └── FAQ_TROUBLESHOOTING.md       # Dúvidas e solução de problemas
+    ├── USAGE.md                  # Screens, navigation and keyboard
+    ├── PROTOCOLS.md              # Behavior of each listener
+    ├── MOCKS.md                  # Mocked responses (mocks.yaml) reference
+    ├── CONFIGURATION.md          # honeypot.conf, SD layout, capture format
+    ├── ARCHITECTURE.md           # Modules, data flow and memory
+    ├── BUILD_AND_FLASH.md        # Toolchain, partition, launcher, esptool
+    ├── M5_STORE_PUBLISHING.md    # Publishing to the M5Stack store
+    ├── SECURITY_AND_LEGAL.md     # Ethical / legal use
+    └── FAQ_TROUBLESHOOTING.md    # Common problems
 ```
 
-No cartão MicroSD (em uso):
+On the MicroSD card (at runtime):
 
 ```
-/honeypot.conf                # Configurações (texto, key=value)
-/Honeypot/capturas.txt        # Capturas em texto puro
+/honeypot.conf                # Configuration (text, key=value)
+/Honeypot/capturas.txt        # Plain-text captures
+/Honeypot/mocks.yaml          # Optional mocked responses
 ```
 
 ---
 
-## Documentação completa
+## Full documentation
 
-| Documento | Conteúdo |
+| Document | Contents |
 |---|---|
-| [docs/USO.md](docs/USO.md) | Telas, atalhos de teclado e fluxo de operação |
-| [docs/PROTOCOLOS.md](docs/PROTOCOLOS.md) | Como cada protocolo captura credenciais |
-| [docs/CONFIGURACAO.md](docs/CONFIGURACAO.md) | `honeypot.conf`, estrutura do SD, formato de `capturas.txt` |
-| [docs/ARQUITETURA.md](docs/ARQUITETURA.md) | Organização do código, máquina de estados, memória |
-| [docs/COMPILACAO_E_GRAVACAO.md](docs/COMPILACAO_E_GRAVACAO.md) | Toolchain, build e gravação |
-| [docs/SEGURANCA_E_LEGAL.md](docs/SEGURANCA_E_LEGAL.md) | Limites éticos e legais |
-| [docs/FAQ_TROUBLESHOOTING.md](docs/FAQ_TROUBLESHOOTING.md) | Problemas comuns |
-| [CHANGELOG.md](CHANGELOG.md) | Evolução do projeto |
+| [docs/USAGE.md](docs/USAGE.md) | Screens, keyboard shortcuts and operating flow |
+| [docs/PROTOCOLS.md](docs/PROTOCOLS.md) | How each protocol captures credentials |
+| [docs/MOCKS.md](docs/MOCKS.md) | `mocks.yaml` format and matching rules |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | `honeypot.conf`, SD layout, `capturas.txt` format |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Code structure, state machine, memory |
+| [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) | Toolchain, build and flashing |
+| [docs/M5_STORE_PUBLISHING.md](docs/M5_STORE_PUBLISHING.md) | Publishing to the M5Stack store |
+| [docs/SECURITY_AND_LEGAL.md](docs/SECURITY_AND_LEGAL.md) | Ethical and legal limits |
+| [docs/FAQ_TROUBLESHOOTING.md](docs/FAQ_TROUBLESHOOTING.md) | Common issues |
+| [CHANGELOG.md](CHANGELOG.md) | Project evolution |
 
 ---
 
-## Licença e uso
+## License and use
 
-Projeto educacional/de pesquisa. O uso é de responsabilidade exclusiva do operador.
-Consulte [docs/SEGURANCA_E_LEGAL.md](docs/SEGURANCA_E_LEGAL.md) antes de operar.
+Educational / research project. Use is the operator's sole responsibility. Read
+[docs/SECURITY_AND_LEGAL.md](docs/SECURITY_AND_LEGAL.md) before operating.
