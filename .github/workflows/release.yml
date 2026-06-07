@@ -53,8 +53,13 @@ jobs:
     if: needs.verify-branch.outputs.on_default == 'true'
     runs-on: ubuntu-latest
     steps:
+      # Faz checkout dentro de uma pasta com o MESMO nome do .ino, pois o
+      # arduino-cli exige que o sketch esteja em um diretorio homonimo
+      # (o repo se chama "Honeypot", diferente de "HoneypotCardputer.ino").
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          path: HoneypotCardputer
 
       - name: Instala o arduino-cli
         uses: arduino/setup-arduino-cli@v2
@@ -77,7 +82,7 @@ jobs:
           arduino-cli compile \
             --fqbn "${FQBN}" \
             --output-dir ./dist \
-            .
+            HoneypotCardputer
 
       - name: Prepara os artefatos da release
         run: |
