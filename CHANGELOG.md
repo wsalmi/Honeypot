@@ -10,11 +10,11 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
-- **Mocked responses** via `/Honeypot/mocks.yaml`: per-route canned replies for
-  HTTP/HTTPS, using a block format that mirrors `capturas.txt` (Protocolo/Path/
+- **Mocked responses** via `/Honeypot/mocks.conf`: per-route canned replies for
+  HTTP/HTTPS, using a block format that mirrors `captures.txt` (Protocolo/Path/
   Method/Status/Headers/Payload). Loaded at boot and at each listener start; up to
   `MAX_MOCKS = 12`. Matching prioritizes the mock while still capturing credentials.
-  Sample in `examples/mocks.yaml`.
+  Sample in `examples/mocks.conf`.
 - **Pixel-art splash screen** (~1 s) at boot — a honey pot drawn from a character
   bitmap, with the `HONEYPOT` / `Credential Listener` title (visual identity).
 - **Documentation, in English**: rewritten `README.md` and `docs/*`, new
@@ -22,6 +22,21 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **CI release workflow** (`.github/workflows/release.yml`): on each `v*` tag whose
   commit is contained in the default branch, it compiles with `huge_app` and publishes
   a GitHub Release with the app-only and merged binaries.
+- **M5Burner publishing layout**: added `m5burner.json` (official single-version schema)
+  and a `firmware/` folder with the component binaries named `name_0xADDR.bin`
+  (`0x0` bootloader, `0x8000` partitions, `0xe000` boot_app0, `0x10000` app), plus a
+  cover at `assets/m5burner-cover.png` — ready for the M5Stack-Firmware PR route.
+
+### Changed
+- **Standardized SD filenames**: `capturas.txt` → `captures.txt` and
+  `mocks.yaml` → `mocks.conf` (paths `/Honeypot/captures.txt` and `/Honeypot/mocks.conf`).
+  Updated `PATH_CAPTURES`/`PATH_MOCKS`, all docs, the `examples/` files (now
+  `mocks.conf` / `mocks.from-captures.conf`) and `.gitignore`.
+- Reorganized the repo to match the M5Burner Route 2 requirements; corrected the
+  `m5burner.json` schema in `docs/M5_STORE_PUBLISHING.md` (no `cover`/`category`/`github`
+  fields — uses `repository`/`firmware_category`/`framework`).
+- `.gitignore` now also excludes `build/`, `dist/`, `.DS_Store` and `/Honeypot/`; the
+  previously tracked `build/` output and `.DS_Store` were untracked.
 
 ### Changed
 - `analyzeHttpRequest()` now consults the mock engine (`findMock`/`buildMockHttpResponse`)
@@ -38,7 +53,7 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`21,22,23,80,443,554,3389,8080`) and logs **every connection attempt** with the
   **requested port**, IP and banner.
 - **Automatic full-request logging** (even without a credential) for **HTTP, HTTPS,
-  WebSocket and AnyPort** into `/Honeypot/capturas.txt`.
+  WebSocket and AnyPort** into `/Honeypot/captures.txt`.
 
 ### Changed
 - WebSocket: with no credential, it logs the handshake/frame and **clears** the on-screen
@@ -114,7 +129,7 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Configurable SoftAP** (SSID/password/gateway) with **DHCP range suggestion**.
 - **RTSP listener** (port 554): `401` Digest/Basic challenge (realm `IPCamera`),
   Basic decoding and Digest capture.
-- Manual saving to `/capturas.txt` (structured plain text).
+- Manual saving to `/captures.txt` (structured plain text).
 - Friendly handling of a **missing SD card**.
 
 ### Fixed

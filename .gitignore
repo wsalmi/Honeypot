@@ -1,1 +1,10 @@
-capturas.txt
+# Captured data (sensitive - never commit)
+captures.txt
+/Honeypot/
+
+# Build output (arduino-cli)
+build/
+dist/
+
+# OS / editor cruft
+.DS_Store

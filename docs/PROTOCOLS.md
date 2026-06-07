@@ -49,7 +49,7 @@ Captures credentials through **two vectors** and **always logs the request**:
 **Logging:** with a credential → shown on screen (save with `S`). **Without a credential
 → auto-saves** the full request to SD (`Scheme: Request (sem credencial)`).
 
-**Mocked responses:** if a route matches `mocks.yaml`, the mock reply takes priority
+**Mocked responses:** if a route matches `mocks.conf`, the mock reply takes priority
 over the default `401`/`200` (credentials are still captured/logged). See
 [MOCKS.md](MOCKS.md).
 
@@ -76,7 +76,7 @@ over the default `401`/`200` (credentials are still captured/logged). See
 1. Accepts the connection and performs the **TLS handshake** with an **embedded
    self-signed certificate** (RSA 2048, `CN=192.168.4.1`).
 2. Reads the **decrypted** request (headers + body).
-3. Reuses the **same analysis as HTTP** (Basic/Digest/form) and the same `mocks.yaml`
+3. Reuses the **same analysis as HTTP** (Basic/Digest/form) and the same `mocks.conf`
    engine (use `Protocolo: HTTPS` in the mock).
 
 **Logging:** identical to HTTP (auto-saves when there is no credential).
@@ -141,5 +141,5 @@ connection attempt**, indicating the **requested port**.
 - **Mode conflicts:** Telnet/AnyPort can use port 22 or 443, but in that case they do
   **not** run real SSH/TLS — only the Telnet prompt / banner grab. Real SSH and HTTPS
   only occur when those protocols are selected.
-- All saving goes to `/Honeypot/capturas.txt` (format in
+- All saving goes to `/Honeypot/captures.txt` (format in
   [CONFIGURATION.md](CONFIGURATION.md)).

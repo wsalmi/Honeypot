@@ -11,12 +11,12 @@ Layout created/used:
 ```
 /honeypot.conf            # configuration (text, key=value) — at the root
 /Honeypot/                # folder created automatically at boot/save
-/Honeypot/capturas.txt    # plain-text captures (append)
-/Honeypot/mocks.yaml      # optional mocked responses (see MOCKS.md)
+/Honeypot/captures.txt    # plain-text captures (append)
+/Honeypot/mocks.conf      # optional mocked responses (see MOCKS.md)
 ```
 
 - The `/Honeypot` folder is created in `initSD()` and re-checked before each save.
-- `capturas.txt` is opened in **append** mode; a header is written once when the file
+- `captures.txt` is opened in **append** mode; a header is written once when the file
   is created.
 - **FAT32** is recommended (cards up to 32 GB) for best compatibility.
 
@@ -60,13 +60,13 @@ Notes:
 
 ---
 
-## `capturas.txt` format
+## `captures.txt` format
 
 Each capture is a **block** delimited by `===`. Optional fields appear only when they
 have content (`Porta Dest.`, `Decodificado`, `Usuario`, `Senha`, `REQUEST COMPLETO`).
 
 > The field labels are in Portuguese for backward compatibility with existing capture
-> files and the `mocks.yaml` mirror format.
+> files and the `mocks.conf` mirror format.
 
 ### Header (only on a new file)
 

@@ -14,7 +14,7 @@ responsibility**.
 | `[UTILS]` | `logLine()`, `updateDhcpRange()`, base64 enc/dec, SHA1/`wsAcceptKey`, header/quoted/CSeq parsing, url-decode, form extraction |
 | `[SD]` | `initSD()`, `saveCaptureToSD()` |
 | `[CONFIG]` | `loadConfig()`, `saveConfig()`, `applyConfigPair()`, `langFromName()` |
-| `[MOCKS]` | `loadMocks()` — parses `/Honeypot/mocks.yaml` |
+| `[MOCKS]` | `loadMocks()` — parses `/Honeypot/mocks.conf` |
 | `[RTSP]` | `handleRtspListener()` |
 | `[MULTI-PORT]` | `parsePorts()`, `startMultiServers()`, `stopMultiServers()` |
 | `[CAPTURE HELPERS]` | `newCapture()`, `fillCredsFromAuthLine()` (reused across protocols) |
@@ -56,7 +56,7 @@ void setup() {
   drawSplash();        // ~1s pixel-art splash (visual identity)
   initSD();
   loadConfig();        // SSID/pass/gateway/protocol/port/language
-  loadMocks();         // /Honeypot/mocks.yaml
+  loadMocks();         // /Honeypot/mocks.conf
   updateDhcpRange();
 }
 ```
@@ -120,7 +120,7 @@ struct Mock {
 Mock mocks[MAX_MOCKS]; int mockCount;
 ```
 
-`loadMocks()` parses `mocks.yaml` into this array (at boot and at each listener start).
+`loadMocks()` parses `mocks.conf` into this array (at boot and at each listener start).
 `findMock()` is consulted inside `analyzeHttpRequest()`; a hit overrides the default
 response while credential capture/logging still happens. See [MOCKS.md](MOCKS.md).
 

@@ -42,12 +42,12 @@ interception of communications, data protection and unauthorized access to syste
 
 | Risk | Note | Mitigation |
 |---|---|---|
-| **Sensitive data in plain text** | `capturas.txt` is not encrypted | Store the SD securely; wipe it after the test; encrypt the card on a PC |
+| **Sensitive data in plain text** | `captures.txt` is not encrypted | Store the SD securely; wipe it after the test; encrypt the card on a PC |
 | **Self-signed TLS certificate** | HTTPS uses a static embedded cert | Capture only; it provides no real confidentiality |
 | **Open AP if password < 8 chars** | Unprotected Wi-Fi | Use a password of 8+ characters |
 | **Real SSH/Telnet exposed** | Active auth services | Operate isolated; turn off when done |
-| **Data retention** | Logs persist on the SD | Disposal policy: delete `capturas.txt`/`honeypot.conf` after use |
-| **Mocked responses** | `mocks.yaml` can imitate real services | Only use realistic mocks within an authorized scope |
+| **Data retention** | Logs persist on the SD | Disposal policy: delete `captures.txt`/`honeypot.conf` after use |
+| **Mocked responses** | `mocks.conf` can imitate real services | Only use realistic mocks within an authorized scope |
 
 ---
 

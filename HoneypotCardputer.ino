@@ -146,10 +146,10 @@ struct Capture {
 Capture lastCapture;
 
 // ----------------------------------------------------------------------------
-// [MOCKS] Respostas "mockadas" carregadas de /Honeypot/mocks.yaml
+// [MOCKS] Respostas "mockadas" carregadas de /Honeypot/mocks.conf
 // ----------------------------------------------------------------------------
 //  Permitem que o honeypot responda como um servico real em rotas especificas.
-//  O formato dos blocos espelha capturas.txt para facilitar replicar uma
+//  O formato dos blocos espelha captures.txt para facilitar replicar uma
 //  resposta a partir de um request capturado. Atualmente aplicado a HTTP/HTTPS.
 // ----------------------------------------------------------------------------
 #define MAX_MOCKS 12
@@ -220,9 +220,9 @@ const char* langName(int l) {
 
 // Caminhos no cartao SD.
 #define DIR_HONEYPOT  "/Honeypot"
-#define PATH_CAPTURES "/Honeypot/capturas.txt"
+#define PATH_CAPTURES "/Honeypot/captures.txt"
 #define PATH_CONFIG   "/honeypot.conf"
-#define PATH_MOCKS    "/Honeypot/mocks.yaml"
+#define PATH_MOCKS    "/Honeypot/mocks.conf"
 
 // ----------------------------------------------------------------------------
 // [SD] Estado do cartao MicroSD
@@ -493,7 +493,7 @@ bool initSD() {
 }
 
 /*
- * Grava a captura atual em /Honeypot/capturas.txt no formato texto puro.
+ * Grava a captura atual em /Honeypot/captures.txt no formato texto puro.
  * Cria a pasta e um cabecalho na primeira vez. Retorna true em caso de sucesso.
  */
 bool saveCaptureToSD(const Capture& c) {
@@ -613,9 +613,9 @@ bool saveConfig() {
 }
 
 // ============================================================================
-//  [MOCKS] Carrega respostas mockadas de /Honeypot/mocks.yaml
+//  [MOCKS] Carrega respostas mockadas de /Honeypot/mocks.conf
 // ----------------------------------------------------------------------------
-//  Formato de cada bloco (espelha capturas.txt). Multiplos blocos no arquivo,
+//  Formato de cada bloco (espelha captures.txt). Multiplos blocos no arquivo,
 //  separados por uma linha de "===" (igual ao separador das capturas):
 //
 //    ============================================================
@@ -728,7 +728,7 @@ void startListener() {
 
   runningProtocol = selectedProtocol;
 
-  // (Re)carrega os mocks do SD para refletir edicoes feitas no mocks.yaml.
+  // (Re)carrega os mocks do SD para refletir edicoes feitas no mocks.conf.
   loadMocks();
 
   // SSH roda em task propria (libssh gerencia o proprio socket de escuta).
@@ -1075,7 +1075,7 @@ String buildHttpOk() {
   return resp;
 }
 
-// --- Suporte a respostas "mockadas" (mocks.yaml) para HTTP/HTTPS ------------
+// --- Suporte a respostas "mockadas" (mocks.conf) para HTTP/HTTPS ------------
 
 // Extrai o metodo e o path (sem query string) da linha de request HTTP.
 void parseRequestLine(const String& request, String& method, String& path) {
@@ -1172,7 +1172,7 @@ bool analyzeHttpRequest(const char* proto, const String& request,
 
   if (captured) logLine("CREDENCIAL de " + ip + "!");
 
-  // Resposta "mockada" (mocks.yaml) tem prioridade quando casa rota/protocolo.
+  // Resposta "mockada" (mocks.conf) tem prioridade quando casa rota/protocolo.
   String method, path;
   parseRequestLine(request, method, path);
   const Mock* m = findMock(proto, method, path);
@@ -2214,7 +2214,7 @@ void setup() {
   // Monta o SD, carrega configuracoes salvas e calcula o range DHCP.
   initSD();
   loadConfig();             // aplica SSID/Senha/Gateway/Protocolo/Porta/Idioma
-  loadMocks();              // carrega respostas mockadas (/Honeypot/mocks.yaml)
+  loadMocks();              // carrega respostas mockadas (/Honeypot/mocks.conf)
   updateDhcpRange();
   logLine("Honeypot pronto.");
 

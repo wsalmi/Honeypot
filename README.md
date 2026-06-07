@@ -32,7 +32,7 @@ The device exposes a **SoftAP** (Wi-Fi access point) with configurable SSID, pas
 and gateway IP. The operator picks a **protocol** and a **port** (or list of ports) and
 the firmware starts a *listener* that forces authentication. When an attempt arrives,
 credentials are parsed, highlighted on the LCD, and can be saved (manually or
-automatically, depending on the mode) to `/Honeypot/capturas.txt` on the MicroSD card.
+automatically, depending on the mode) to `/Honeypot/captures.txt` on the MicroSD card.
 
 A 1-second pixel-art **splash screen** is shown at boot, followed by a three-screen flow:
 
@@ -49,10 +49,10 @@ A 1-second pixel-art **splash screen** is shown at boot, followed by a three-scr
 - 🧲 **Multi-port Telnet** — listens on several ports at once (e.g. `80,554,22,443`).
 - 🛰️ **AnyPort** — detector that listens on a set of ports and logs **every connection
   attempt with the requested port** (+ client IP and banner).
-- 🪄 **Mocked responses** — craft realistic replies per route via `/Honeypot/mocks.yaml`
-  (same format as `capturas.txt`, so you can replicate captured traffic). See
+- 🪄 **Mocked responses** — craft realistic replies per route via `/Honeypot/mocks.conf`
+  (same format as `captures.txt`, so you can replicate captured traffic). See
   [Mocked responses](#mocked-responses).
-- 💾 **Plain-text logging** to MicroSD (`/Honeypot/capturas.txt`), including the
+- 💾 **Plain-text logging** to MicroSD (`/Honeypot/captures.txt`), including the
   **full request** (headers + body / handshake / dialog).
 - ⚙️ **Config persistence** in `/honeypot.conf` (loaded at boot, saves what you type).
 - 🌐 **Multilingual UI**: **EN (default)**, **PT** and **ES** — chosen in the `.conf` or on the device.
@@ -82,8 +82,8 @@ Per-protocol details in [docs/PROTOCOLS.md](docs/PROTOCOLS.md).
 ## Mocked responses
 
 You can make the honeypot reply like a real service on specific routes by dropping a
-`mocks.yaml` file in `/Honeypot/` on the SD card. The block format mirrors
-`capturas.txt`, so you can copy a captured request and turn it into a canned response:
+`mocks.conf` file in `/Honeypot/` on the SD card. The block format mirrors
+`captures.txt`, so you can copy a captured request and turn it into a canned response:
 
 ```yaml
 ============================================================
@@ -98,7 +98,7 @@ Content-Type: application/json
 ============================================================
 ```
 
-A ready-to-use sample lives in [`examples/mocks.yaml`](examples/mocks.yaml). Full
+A ready-to-use sample lives in [`examples/mocks.conf`](examples/mocks.conf). Full
 reference in [docs/MOCKS.md](docs/MOCKS.md).
 
 ---
@@ -160,16 +160,25 @@ Step-by-step in [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md).
 HoneypotCardputer/
 ├── HoneypotCardputer.ino     # Firmware (single, modular, commented file)
 ├── HoneypotCardputer.bin     # App binary (for the M5Launcher)
+├── m5burner.json             # M5Burner metadata (publishing, Route 2)
 ├── README.md                 # This file
 ├── CHANGELOG.md              # Version / stage history
 ├── .github/workflows/
 │   └── release.yml           # CI: builds + publishes a release on each version tag
+├── firmware/                 # Component binaries for M5Burner (name_0xADDR.bin)
+│   ├── HoneypotCardputer_0x0.bin       # bootloader      @ 0x0
+│   ├── HoneypotCardputer_0x8000.bin    # partition table @ 0x8000
+│   ├── boot_app0_0xe000.bin            # boot_app0       @ 0xe000
+│   └── HoneypotCardputer_0x10000.bin   # application     @ 0x10000
+├── assets/
+│   └── m5burner-cover.png    # Cover image for the M5Burner listing
 ├── examples/
-│   └── mocks.yaml            # Sample mock file (copy to /Honeypot/ on the SD)
+│   ├── mocks.conf            # Sample mock file (copy to /Honeypot/ on the SD)
+│   └── mocks.from-captures.conf  # Mocks derived from real captured traffic
 └── docs/
     ├── USAGE.md                  # Screens, navigation and keyboard
     ├── PROTOCOLS.md              # Behavior of each listener
-    ├── MOCKS.md                  # Mocked responses (mocks.yaml) reference
+    ├── MOCKS.md                  # Mocked responses (mocks.conf) reference
     ├── CONFIGURATION.md          # honeypot.conf, SD layout, capture format
     ├── ARCHITECTURE.md           # Modules, data flow and memory
     ├── BUILD_AND_FLASH.md        # Toolchain, partition, launcher, esptool
@@ -178,12 +187,16 @@ HoneypotCardputer/
     └── FAQ_TROUBLESHOOTING.md    # Common problems
 ```
 
+> `build/` and `dist/` (arduino-cli output) and `captures.txt` (captured data) are
+> git-ignored. The `firmware/` binaries are regenerated from the build — see
+> [docs/M5_STORE_PUBLISHING.md](docs/M5_STORE_PUBLISHING.md#regenerating-the-firmware-binaries).
+
 On the MicroSD card (at runtime):
 
 ```
 /honeypot.conf                # Configuration (text, key=value)
-/Honeypot/capturas.txt        # Plain-text captures
-/Honeypot/mocks.yaml          # Optional mocked responses
+/Honeypot/captures.txt        # Plain-text captures
+/Honeypot/mocks.conf          # Optional mocked responses
 ```
 
 ---
@@ -194,8 +207,8 @@ On the MicroSD card (at runtime):
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | Screens, keyboard shortcuts and operating flow |
 | [docs/PROTOCOLS.md](docs/PROTOCOLS.md) | How each protocol captures credentials |
-| [docs/MOCKS.md](docs/MOCKS.md) | `mocks.yaml` format and matching rules |
-| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | `honeypot.conf`, SD layout, `capturas.txt` format |
+| [docs/MOCKS.md](docs/MOCKS.md) | `mocks.conf` format and matching rules |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | `honeypot.conf`, SD layout, `captures.txt` format |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Code structure, state machine, memory |
 | [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) | Toolchain, build and flashing |
 | [docs/M5_STORE_PUBLISHING.md](docs/M5_STORE_PUBLISHING.md) | Publishing to the M5Stack store |

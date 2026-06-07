@@ -1,24 +1,24 @@
-# Mocked Responses (`mocks.yaml`)
+# Mocked Responses (`mocks.conf`)
 
 Mocks let the honeypot answer like a **real service** on specific routes instead of
 always returning the default `401`/login challenge. This is useful to fingerprint
 clients, lure scanners deeper, or replay a service you captured earlier.
 
-The configuration format **mirrors the blocks written to `capturas.txt`**, so you can
+The configuration format **mirrors the blocks written to `captures.txt`**, so you can
 copy a captured request and turn it into a canned response with minimal editing.
 
-- **File:** `/Honeypot/mocks.yaml` on the SD card.
+- **File:** `/Honeypot/mocks.conf` on the SD card.
 - **Applies to:** HTTP and HTTPS (the format is ready for other protocols in the future).
 - **Loaded:** at boot and again every time you start a listener (Protocol → `ENTER`), so
   you can edit the file, go back (`` ` ``) and start again to reload.
 - **Capacity:** up to **12 mocks** (`MAX_MOCKS`).
-- A ready sample is provided in [`examples/mocks.yaml`](../examples/mocks.yaml).
+- A ready sample is provided in [`examples/mocks.conf`](../examples/mocks.conf).
 
 ---
 
 ## Block format
 
-Blocks are separated by a line of `====` (the same separator used in `capturas.txt`).
+Blocks are separated by a line of `====` (the same separator used in `captures.txt`).
 Each block is a set of `Key : Value` lines plus optional multi-line `HEADERS` and
 `PAYLOAD` sections introduced by a `----` separator.
 

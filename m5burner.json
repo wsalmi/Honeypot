@@ -1,0 +1,14 @@
+{
+  "name": "Honeypot Cardputer",
+  "description": "Multi-protocol portable honeypot / credential listener for the M5Stack Cardputer. SoftAP + RTSP/HTTP/WebSocket/HTTPS/SSH/Telnet/AnyPort listeners, plain-text capture to MicroSD, optional mocked responses (mocks.conf), UI in EN/PT/ES. Research/defense use only.",
+  "keywords": "ESP32, ESP32-S3, Cardputer, Honeypot, Security, Credential, Listener, RTSP, HTTP, HTTPS, SSH, Telnet, WebSocket",
+  "author": "SalmiDad",
+  "repository": "https://github.com/wsalmi/Honeypot",
+  "firmware_category": {
+    "path": "firmware",
+    "device": ["Cardputer"],
+    "default_baud": 1500000
+  },
+  "version": "1.0.0",
+  "framework": "Arduino"
+}

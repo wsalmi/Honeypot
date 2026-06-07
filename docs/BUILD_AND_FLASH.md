@@ -124,7 +124,7 @@ no extra secrets (it uses the built-in `GITHUB_TOKEN` with `contents: write`).
 
 - The device shows the **pixel-art splash** for ~1 s, then **Screen 1 — NETWORK**.
 - If an SD card is present, `honeypot.conf` is read (or created on screen confirmation)
-  and `mocks.yaml` is loaded if present.
+  and `mocks.conf` is loaded if present.
 - Check the SD status on the Dashboard (`SD: OK (/Honeypot)`).
 
 Common problems in [FAQ_TROUBLESHOOTING.md](FAQ_TROUBLESHOOTING.md).

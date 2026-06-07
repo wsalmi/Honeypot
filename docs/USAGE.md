@@ -95,7 +95,7 @@ Controls:
   - Telnet: `23,80,554,22,443`
   - AnyPort: `21,22,23,80,443,554,3389,8080`
 - `ENTER` saves the config (protocol/port), brings up the SoftAP, (re)loads
-  `mocks.yaml`, starts the listener and opens the Dashboard.
+  `mocks.conf`, starts the listener and opens the Dashboard.
 
 ---
 
@@ -117,7 +117,7 @@ S:save  `:stop/back
 - **Center area:**
   - No capture → scrolling **log** (connections, 401 responses, mock hits, events).
   - With capture → red block highlighting **Scheme, IP, Port, Username and Password**.
-- **`S` (or `ENTER`)** writes the displayed capture to `/Honeypot/capturas.txt`.
+- **`S` (or `ENTER`)** writes the displayed capture to `/Honeypot/captures.txt`.
 - **`` ` ``** stops the listener, drops the AP and returns to the Protocol screen.
 
 ### Manual vs. automatic saving

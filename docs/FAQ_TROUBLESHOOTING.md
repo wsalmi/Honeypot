@@ -49,7 +49,7 @@ Confirm `setRotation(1)` (landscape) and that the FQBN is `m5stack_cardputer`. R
   try another.
 - The firmware **works without an SD**, but persists nothing.
 
-**`/Honeypot` or `capturas.txt` don't appear**
+**`/Honeypot` or `captures.txt` don't appear**
 They are created at SD init and before the first save. If the card was inserted after
 boot, restart or re-enter the screen that confirms config.
 
@@ -62,7 +62,7 @@ and an SD card is present.
 ## Mocks
 
 **My mock isn't applied**
-- The file must be at `/Honeypot/mocks.yaml` and the SD present.
+- The file must be at `/Honeypot/mocks.conf` and the SD present.
 - Mocks are loaded at boot and at each listener start — go **back** (`` ` ``) and start
   again to reload after editing.
 - Check the **protocol** (HTTPS needs `Protocolo: HTTPS`) and the **exact path** (query
@@ -116,5 +116,5 @@ Change the **Lang** field on Screen 1 (`SPACE` cycles EN/PT/ES) and confirm, or 
 `Uptime (ms)` is time since boot (there is no RTC). Note the boot time to correlate.
 
 **Where is the data stored?**
-`/Honeypot/capturas.txt` (captures) and `/honeypot.conf` (config), at the SD root. Treat
+`/Honeypot/captures.txt` (captures) and `/honeypot.conf` (config), at the SD root. Treat
 it as sensitive data — see [SECURITY_AND_LEGAL.md](SECURITY_AND_LEGAL.md).
