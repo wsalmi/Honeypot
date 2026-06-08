@@ -1522,12 +1522,26 @@ void handleTelnetListener() {
 }
 
 // ============================================================================
-//  [ANYPORT] Detector de conexoes em varias portas  -- NOVO
+//  [ANYPORT] Detector de conexoes em varias portas
 // ----------------------------------------------------------------------------
 //  Escuta um conjunto de portas (lista CSV) e registra QUALQUER tentativa de
 //  conexao, indicando a PORTA requisitada, o IP do cliente e os primeiros
-//  bytes enviados (banner grab). Tenta ainda extrair credenciais do banner.
-//  Cada conexao e tratada de imediato e encerrada para liberar sockets.
+//  bytes enviados (banner grab).
+//
+//  CLASSIFICACAO INTELIGENTE: detecta o protocolo pelos primeiros bytes:
+//   - HTTP  (GET/POST/HEAD/...): roda analyzeHttpRequest() -> consulta os
+//                                MOCKS de /Honeypot/mocks.conf, captura
+//                                credenciais Basic/Digest/Form e RESPONDE
+//                                ao cliente (sem isso o app iOS/Android
+//                                fica em loop de retry e nao avanca).
+//   - RTSP  (OPTIONS/DESCRIBE/SETUP/... + "RTSP/1.0"): envia o desafio
+//                                401 Digest+Basic ou captura se ja vier
+//                                com Authorization.
+//   - Outro (TLS handshake, telnet bruto, etc.): comportamento original
+//                                de banner-grab + log, sem resposta.
+//
+//  Isso permite servir HTTP mockado e capturar RTSP na MESMA sessao
+//  (configure cfgPort = "80,554,6035" por exemplo).
 // ============================================================================
 void handleAnyListener() {
   if (!listenerRunning) return;
@@ -1541,27 +1555,110 @@ void handleAnyListener() {
     String   ip    = client.remoteIP().toString();
     logLine("Conexao porta " + String(dport) + " de " + ip);
 
-    // Banner grab: le os bytes enviados nos primeiros ~400ms (se houver).
+    // Banner grab: le ate "\r\n\r\n" (fim dos headers) ou ~600ms (limite).
     String banner;
     unsigned long t0 = millis();
-    while (millis() - t0 < 400) {
+    while (millis() - t0 < 600) {
       while (client.available()) {
         banner += char(client.read());
-        if (banner.length() > 1024) break;
-        t0 = millis();
+        if (banner.length() > 6144) break;     // protege a memoria
       }
-      if (banner.length() > 1024 || !client.connected()) break;
+      if (banner.indexOf("\r\n\r\n") >= 0) break;  // headers completos
+      if (banner.length() > 6144 || !client.connected()) break;
       delay(5);
     }
 
-    // Registra a tentativa como uma captura (porta requisitada em destaque).
+    // ---- Classifica o protocolo pelo banner --------------------------------
+    bool isRtsp = (banner.indexOf("RTSP/") >= 0) && (
+                    banner.startsWith("OPTIONS ")    || banner.startsWith("DESCRIBE ")    ||
+                    banner.startsWith("SETUP ")      || banner.startsWith("PLAY ")        ||
+                    banner.startsWith("TEARDOWN ")   || banner.startsWith("ANNOUNCE ")    ||
+                    banner.startsWith("PAUSE ")      || banner.startsWith("RECORD ")      ||
+                    banner.startsWith("GET_PARAMETER ") || banner.startsWith("SET_PARAMETER "));
+    bool isHttp = !isRtsp && (
+                    banner.startsWith("GET ")     || banner.startsWith("POST ")    ||
+                    banner.startsWith("PUT ")     || banner.startsWith("DELETE ")  ||
+                    banner.startsWith("HEAD ")    || banner.startsWith("OPTIONS ") ||
+                    banner.startsWith("PATCH "));
+
+    // ---- Caminho RTSP ------------------------------------------------------
+    if (isRtsp) {
+      int cseq = extractCSeq(banner);
+      bool hasAuth = (banner.indexOf("Authorization:") >= 0 ||
+                      banner.indexOf("authorization:") >= 0);
+      if (hasAuth) {
+        parseRtspAuth(banner, ip);
+        if (lastCapture.valid) lastCapture.port = String(dport);
+        sendRtspOk(client, cseq);
+        logLine("CRED RTSP porta " + String(dport) + " de " + ip + "!");
+      } else {
+        // Sem credencial: grava o request bruto no SD e desafia 401.
+        Capture rec;
+        rec.uptime     = millis();
+        rec.protocol   = "RTSP";
+        rec.clientIP   = ip;
+        rec.scheme     = "Request (sem credencial)";
+        rec.port       = String(dport);
+        rec.rawRequest = banner;
+        if (saveCaptureToSD(rec)) logLine("RTSP p" + String(dport) + " -> 401 (salvo)");
+        else                      logLine("RTSP p" + String(dport) + " -> 401");
+        sendRtspChallenge(client, cseq);
+      }
+      client.stop();
+      continue;
+    }
+
+    // ---- Caminho HTTP ------------------------------------------------------
+    if (isHttp) {
+      // Se houver Content-Length, completa a leitura do corpo (POST).
+      int hdrEnd     = banner.indexOf("\r\n\r\n");
+      int contentLen = extractHeader(banner, "Content-Length").toInt();
+      if (hdrEnd >= 0 && contentLen > 0) {
+        int bodyHave = banner.length() - (hdrEnd + 4);
+        unsigned long tb = millis();
+        while (bodyHave < contentLen && millis() - tb < 600) {
+          while (client.available()) {
+            char c = client.read();
+            banner += c;
+            bodyHave++;
+            if (banner.length() > 8192) break;
+          }
+          if (!client.connected()) break;
+          delay(2);
+        }
+      }
+
+      String response;
+      bool captured = analyzeHttpRequest("HTTP", banner, ip, response);
+      client.print(response);
+
+      // analyzeHttpRequest cria lastCapture quando captura credencial:
+      // anota a porta de destino para o dashboard/SD.
+      if (captured && lastCapture.valid) lastCapture.port = String(dport);
+
+      // Sem credencial: grava o request HTTP completo no SD (paridade com
+      // handleHttpListener), assim cada poll do app fica registrado.
+      if (!captured) {
+        Capture rec;
+        rec.uptime     = millis();
+        rec.protocol   = "HTTP";
+        rec.clientIP   = ip;
+        rec.scheme     = "Request (sem credencial)";
+        rec.port       = String(dport);
+        rec.rawRequest = banner;
+        if (saveCaptureToSD(rec)) logLine("HTTP p" + String(dport) + " salvo");
+      }
+      client.stop();
+      continue;
+    }
+
+    // ---- Banner desconhecido: comportamento original AnyPort ---------------
     newCapture("AnyPort", ip,
                "Porta requisitada: " + String(dport) +
                (banner.length() ? ("\r\nDados:\r\n" + banner) : "\r\n(sem dados)"));
     lastCapture.scheme = "Conn:" + String(dport);
     lastCapture.port   = String(dport);
 
-    // Se o cliente mandou algo, tenta extrair credenciais (HTTP/JSON/form).
     String authLine = extractHeader(banner, "Authorization");
     if (authLine.length()) {
       fillCredsFromAuthLine(authLine);
@@ -1569,7 +1666,6 @@ void handleAnyListener() {
       credsFromPayload(banner);   // preenche username/password se achar
     }
 
-    // Detector: grava AUTOMATICAMENTE toda tentativa de conexao no SD.
     if (saveCaptureToSD(lastCapture)) logLine("Tentativa porta " + String(dport) + " salva!");
     else                              logLine("Tentativa porta " + String(dport) + "!");
     client.stop();
