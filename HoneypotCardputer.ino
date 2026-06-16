@@ -127,6 +127,50 @@ String dhcpStart = "192.168.4.2";
 String dhcpEnd   = "192.168.4.50";
 
 // ----------------------------------------------------------------------------
+// [MODO DE REDE] AP (cria SoftAP) ou STA (conecta numa rede Wi-Fi existente)
+// ----------------------------------------------------------------------------
+enum NetMode { NET_AP = 0, NET_STA };
+int netMode = NET_AP;
+
+// Credenciais da rede Wi-Fi alvo (modo STA / cliente).
+String cfgStaSSID = "";
+String cfgStaPass = "";
+
+// Modo de obtencao de IP no STA: DHCP (automatico) ou IP fixo.
+enum IpMode { IP_DHCP = 0, IP_STATIC };
+int ipMode = IP_DHCP;
+
+// Parametros usados apenas quando ipMode == IP_STATIC.
+String cfgStaIP   = "192.168.1.50";
+String cfgStaGW   = "192.168.1.1";
+String cfgStaMask = "255.255.255.0";
+String cfgStaDNS  = "8.8.8.8";
+
+// Estado da conexao STA (para exibicao no dashboard).
+bool   staConnected = false;
+String staIP        = "";
+
+// ----------------------------------------------------------------------------
+// [TELA 1] IDs logicos dos campos. A lista de campos visiveis muda conforme
+// o modo de rede (AP/STA) e o modo de IP (DHCP/fixo), por isso e construida
+// dinamicamente (ver buildNetFields) em vez de usar indices fixos.
+// ----------------------------------------------------------------------------
+enum NetFieldId {
+  NFI_MODE,       // alterna AP <-> STA
+  NFI_AP_SSID,    // SSID do SoftAP
+  NFI_AP_PASS,    // senha do SoftAP
+  NFI_AP_GW,      // gateway/IP do SoftAP
+  NFI_STA_SSID,   // SSID da rede alvo (STA)
+  NFI_STA_PASS,   // senha da rede alvo (STA)
+  NFI_IPMODE,     // alterna DHCP <-> IP fixo
+  NFI_STA_IP,     // IP fixo do device
+  NFI_STA_GW,     // gateway (IP fixo)
+  NFI_STA_MASK,   // mascara de sub-rede (IP fixo)
+  NFI_STA_DNS,    // DNS (IP fixo)
+  NFI_LANG        // idioma da UI
+};
+
+// ----------------------------------------------------------------------------
 // [CAPTURA] Estrutura que guarda a ultima credencial capturada
 // ----------------------------------------------------------------------------
 struct Capture {
@@ -175,37 +219,48 @@ enum TextID {
   T_NET_TITLE, T_SSID, T_PASS, T_GW, T_LANG, T_DHCP, T_DHCP_NOTE, T_HINT_NET,
   T_PROTO_TITLE, T_ANYPORT, T_SOON, T_PORTS, T_PORT, T_HINT_PROTO,
   T_DASH_TITLE, T_CLIENTS, T_SD_OK, T_SD_MISSING, T_CAPTURE, T_SAVED,
-  T_SAVE_PROMPT, T_HINT_DASH, TXT_COUNT
+  T_SAVE_PROMPT, T_HINT_DASH,
+  // Novos textos (modo STA / IP fixo). Sempre acrescentar ANTES de TXT_COUNT
+  // e na MESMA ordem ao final de cada linha da tabela TR.
+  T_MODE, T_STA_SSID, T_STA_PASS, T_IPMODE, T_IP, T_MASK, T_DNS,
+  T_CONNECTING, T_STA_OK, T_STA_FAIL,
+  TXT_COUNT
 };
 
 // Tabela de traducoes [idioma][texto]. Ordem: EN, PT, ES.
 static const char* const TR[LANG_COUNT][TXT_COUNT] = {
   { // ---- EN (padrao) ----
     "1/3 NETWORK (AP)", "SSID: ", "Pass: ", "GW:   ", "Lang: ", "DHCP: ",
-    "(DHCP auto from Gateway)", "TAB:field DEL:del ENTER:next",
+    "(DHCP auto from Gateway)", "TAB:fld SPACE:opt ENTER:ok",
     "2/3 PROTOCOL", "[*] AnyPort (any port)", " (Soon)", "Ports: ", "Port: ",
     "TAB:focus SPACE:next ENTER:start `:back",
     "3/3 LISTENER ACTIVE", "Clients:", "SD: OK (/Honeypot)",
     "SD: MISSING - insert card!", "!! CAPTURE (", "[Saved to SD]",
-    "[S=Save to SD]", "S:save  `:stop/back"
+    "[S=Save to SD]", "S:save  `:stop/back",
+    "Mode: ", "WiFi: ", "Pass: ", "IP:   ", "IPv4: ", "Mask: ", "DNS:  ",
+    "Connecting to WiFi...", "WiFi connected: ", "WiFi FAILED!"
   },
   { // ---- PT ----
     "1/3 REDE (AP)", "SSID: ", "Senha:", "GW:   ", "Idiom:", "DHCP: ",
-    "(DHCP auto pelo Gateway)", "TAB:campo DEL:apaga ENTER:ok",
+    "(DHCP auto pelo Gateway)", "TAB:campo SPACE:opc ENTER:ok",
     "2/3 PROTOCOLO", "[*] AnyPort (qualquer porta)", " (Brevemente)", "Portas: ", "Porta: ",
     "TAB:foco SPACE:troca ENTER:iniciar `:voltar",
     "3/3 LISTENER ATIVO", "Clientes:", "SD: OK (/Honeypot)",
     "SD: AUSENTE - insira o cartao!", "!! CAPTURA (", "[Salvo no SD]",
-    "[S=Salvar no SD]", "S:salvar  `:parar/voltar"
+    "[S=Salvar no SD]", "S:salvar  `:parar/voltar",
+    "Modo: ", "WiFi: ", "Senha:", "IP:   ", "IPv4: ", "Mask: ", "DNS:  ",
+    "Conectando ao WiFi...", "WiFi conectado: ", "WiFi FALHOU!"
   },
   { // ---- ES ----
     "1/3 RED (AP)", "SSID: ", "Clave:", "GW:   ", "Idiom:", "DHCP: ",
-    "(DHCP auto del Gateway)", "TAB:campo DEL:borra ENTER:ok",
+    "(DHCP auto del Gateway)", "TAB:campo SPACE:opc ENTER:ok",
     "2/3 PROTOCOLO", "[*] AnyPort (cualquier puerto)", " (Pronto)", "Puertos: ", "Puerto: ",
     "TAB:foco SPACE:cambia ENTER:iniciar `:volver",
     "3/3 LISTENER ACTIVO", "Clientes:", "SD: OK (/Honeypot)",
     "SD: AUSENTE - inserta SD!", "!! CAPTURA (", "[Guardado en SD]",
-    "[S=Guardar en SD]", "S:guardar  `:parar/volver"
+    "[S=Guardar en SD]", "S:guardar  `:parar/volver",
+    "Modo: ", "WiFi: ", "Clave:", "IP:   ", "IPv4: ", "Mask: ", "DNS:  ",
+    "Conectando al WiFi...", "WiFi conectado: ", "WiFi FALLO!"
   }
 };
 
@@ -561,6 +616,14 @@ void applyConfigPair(String key, String val) {
   else if (key == "pass")     cfgPass = val;
   else if (key == "gateway")  { cfgGateway = val; updateDhcpRange(); }
   else if (key == "port")     cfgPort = val;
+  else if (key == "netmode")  netMode = val.equalsIgnoreCase("STA") ? NET_STA : NET_AP;
+  else if (key == "sta_ssid") cfgStaSSID = val;
+  else if (key == "sta_pass") cfgStaPass = val;
+  else if (key == "ip_mode")  ipMode = val.equalsIgnoreCase("STATIC") ? IP_STATIC : IP_DHCP;
+  else if (key == "sta_ip")   cfgStaIP = val;
+  else if (key == "sta_gw")   cfgStaGW = val;
+  else if (key == "sta_mask") cfgStaMask = val;
+  else if (key == "sta_dns")  cfgStaDNS = val;
   else if (key == "protocol") {
     for (int i = 0; i < PROTO_COUNT; i++)
       if (val.equalsIgnoreCase(protocolList[i].name)) selectedProtocol = i;
@@ -606,6 +669,16 @@ bool saveConfig() {
   f.printf ("ssid=%s\n",     cfgSSID.c_str());
   f.printf ("pass=%s\n",     cfgPass.c_str());
   f.printf ("gateway=%s\n",  cfgGateway.c_str());
+  f.println("# netmode = AP | STA   (AP cria rede; STA conecta numa existente)");
+  f.printf ("netmode=%s\n",  netMode == NET_STA ? "STA" : "AP");
+  f.printf ("sta_ssid=%s\n", cfgStaSSID.c_str());
+  f.printf ("sta_pass=%s\n", cfgStaPass.c_str());
+  f.println("# ip_mode = DHCP | STATIC  (somente modo STA)");
+  f.printf ("ip_mode=%s\n",  ipMode == IP_STATIC ? "STATIC" : "DHCP");
+  f.printf ("sta_ip=%s\n",   cfgStaIP.c_str());
+  f.printf ("sta_gw=%s\n",   cfgStaGW.c_str());
+  f.printf ("sta_mask=%s\n", cfgStaMask.c_str());
+  f.printf ("sta_dns=%s\n",  cfgStaDNS.c_str());
   f.printf ("protocol=%s\n", protocolList[selectedProtocol].name);
   f.printf ("port=%s\n",     cfgPort.c_str());
   f.close();
@@ -1931,10 +2004,37 @@ void handleActiveListener() {
 //  barra de dicas/ajuda na base.
 // ============================================================================
 
-// Indice do campo em edicao na Tela 1 (0=SSID, 1=Senha, 2=Gateway).
+// Indice do campo em foco na Tela 1 (posicao dentro da lista dinamica abaixo).
 int netField = 0;
 // Foco na Tela 2: 0 = lista de protocolos, 1 = campo de porta.
 int protoFocus = 0;
+
+NetFieldId netFields[12];   // campos atualmente visiveis, em ordem
+int        netFieldCount = 0;
+
+// (Re)constroi a lista de campos visiveis conforme modo de rede e de IP.
+void buildNetFields() {
+  int n = 0;
+  netFields[n++] = NFI_MODE;
+  if (netMode == NET_AP) {
+    netFields[n++] = NFI_AP_SSID;
+    netFields[n++] = NFI_AP_PASS;
+    netFields[n++] = NFI_AP_GW;
+  } else {
+    netFields[n++] = NFI_STA_SSID;
+    netFields[n++] = NFI_STA_PASS;
+    netFields[n++] = NFI_IPMODE;
+    if (ipMode == IP_STATIC) {
+      netFields[n++] = NFI_STA_IP;
+      netFields[n++] = NFI_STA_GW;
+      netFields[n++] = NFI_STA_MASK;
+      netFields[n++] = NFI_STA_DNS;
+    }
+  }
+  netFields[n++] = NFI_LANG;
+  netFieldCount = n;
+  if (netField >= netFieldCount) netField = netFieldCount - 1;
+}
 
 // Desenha um cabecalho padrao com titulo.
 void drawHeader(const String& title) {
@@ -1965,24 +2065,48 @@ void drawField(int y, const String& label, const String& value, bool selected) {
   if (selected) M5Cardputer.Display.print("_");  // cursor de edicao
 }
 
-// ----- Tela 1: Configuracao de Rede (SoftAP) -------------------------------
+// Retorna rotulo e valor exibidos para um campo da Tela 1.
+// isToggle indica campos alternados com SPACE (sem cursor de edicao).
+void netFieldText(NetFieldId id, String& label, String& value, bool& isToggle) {
+  isToggle = false;
+  switch (id) {
+    case NFI_MODE:     label = T(T_MODE);     value = (netMode == NET_AP ? "AP" : "STA"); isToggle = true; break;
+    case NFI_AP_SSID:  label = T(T_SSID);     value = cfgSSID;    break;
+    case NFI_AP_PASS:  label = T(T_PASS);     value = cfgPass;    break;
+    case NFI_AP_GW:    label = T(T_GW);       value = cfgGateway; break;
+    case NFI_STA_SSID: label = T(T_STA_SSID); value = cfgStaSSID; break;
+    case NFI_STA_PASS: label = T(T_STA_PASS); value = cfgStaPass; break;
+    case NFI_IPMODE:   label = T(T_IPMODE);   value = (ipMode == IP_DHCP ? "DHCP" : "STATIC"); isToggle = true; break;
+    case NFI_STA_IP:   label = T(T_IP);       value = cfgStaIP;   break;
+    case NFI_STA_GW:   label = T(T_GW);       value = cfgStaGW;   break;
+    case NFI_STA_MASK: label = T(T_MASK);     value = cfgStaMask; break;
+    case NFI_STA_DNS:  label = T(T_DNS);      value = cfgStaDNS;  break;
+    case NFI_LANG:     label = T(T_LANG);     value = langName(uiLang); isToggle = true; break;
+  }
+}
+
+// ----- Tela 1: Configuracao de Rede (AP ou STA) ----------------------------
 void drawNetworkScreen() {
+  buildNetFields();
   drawHeader(T(T_NET_TITLE));
   M5Cardputer.Display.setTextSize(1);
 
-  drawField(17, T(T_SSID), cfgSSID,    netField == 0);
-  drawField(29, T(T_PASS), cfgPass,    netField == 1);
-  drawField(41, T(T_GW),   cfgGateway, netField == 2);
-  drawField(53, T(T_LANG), String(langName(uiLang)), netField == 3);
-
-  // Range DHCP sugerido (somente leitura).
-  M5Cardputer.Display.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
-  M5Cardputer.Display.setCursor(3, 68);
-  M5Cardputer.Display.print(String(T(T_DHCP)) + dhcpStart + " ~ " + dhcpEnd);
-
-  M5Cardputer.Display.setTextColor(TFT_DARKGREY, TFT_BLACK);
-  M5Cardputer.Display.setCursor(3, 80);
-  M5Cardputer.Display.print(T(T_DHCP_NOTE));
+  // Espacamento vertical adaptado a quantidade de campos visiveis.
+  int step = (netFieldCount > 7) ? 11 : 12;
+  int y    = 16;
+  for (int i = 0; i < netFieldCount; i++) {
+    String label, value; bool isToggle;
+    netFieldText(netFields[i], label, value, isToggle);
+    bool sel = (netField == i);
+    uint16_t fg = sel ? TFT_BLACK : TFT_WHITE;
+    uint16_t bg = sel ? TFT_YELLOW : TFT_BLACK;
+    M5Cardputer.Display.fillRect(0, y, SCR_W, step, bg);
+    M5Cardputer.Display.setTextColor(fg, bg);
+    M5Cardputer.Display.setCursor(3, y + 2);
+    // Campos de texto mostram cursor "_"; toggles mostram setas "<>".
+    M5Cardputer.Display.print(label + value + (sel ? (isToggle ? " <>" : "_") : ""));
+    y += step;
+  }
 
   drawHints(T(T_HINT_NET));
 }
@@ -2029,14 +2153,21 @@ void drawDashboardScreen() {
   drawHeader(T(T_DASH_TITLE));
   M5Cardputer.Display.setTextSize(1);
 
-  // Status do SoftAP e clientes conectados.
+  // Status da rede (AP cria SoftAP / STA conecta numa rede) + protocolo.
   M5Cardputer.Display.setTextColor(TFT_WHITE, TFT_BLACK);
   M5Cardputer.Display.setCursor(3, 17);
-  M5Cardputer.Display.print("AP:" + cfgSSID + " " + WiFi.softAPIP().toString());
+  if (netMode == NET_AP) {
+    M5Cardputer.Display.print("AP:" + cfgSSID + " " + WiFi.softAPIP().toString());
+  } else {
+    M5Cardputer.Display.print("STA:" + cfgStaSSID + " " +
+                              (staConnected ? staIP : String("--")));
+  }
   M5Cardputer.Display.setCursor(3, 27);
+  String netInfo = (netMode == NET_AP)
+      ? (String("  ") + T(T_CLIENTS) + String(WiFi.softAPgetStationNum()))
+      : (String("  ") + (ipMode == IP_DHCP ? "DHCP" : "STATIC"));
   M5Cardputer.Display.print(protocolList[selectedProtocol].name +
-                            String(":") + cfgPort +
-                            "  " + T(T_CLIENTS) + String(WiFi.softAPgetStationNum()));
+                            String(":") + cfgPort + netInfo);
 
   // Estado do cartao SD.
   M5Cardputer.Display.setCursor(3, 37);
@@ -2185,6 +2316,61 @@ void startSoftAP() {
 
   logLine(ok ? ("AP no ar: " + WiFi.softAPIP().toString())
              : "Falha ao subir AP!");
+  staConnected = false;
+}
+
+// ============================================================================
+//  [STA] Conecta a uma rede Wi-Fi existente (IP fixo ou DHCP)
+// ----------------------------------------------------------------------------
+//  Retorna true se obteve conexao dentro do timeout. Em IP fixo, aplica
+//  IP/Gateway/Mascara/DNS via WiFi.config() antes do begin().
+// ============================================================================
+bool startSTA() {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(true);
+
+  if (ipMode == IP_STATIC) {
+    IPAddress ip, gw, mask, dns;
+    bool ok = ip.fromString(cfgStaIP)   &&
+              gw.fromString(cfgStaGW)   &&
+              mask.fromString(cfgStaMask);
+    if (!dns.fromString(cfgStaDNS)) dns = gw;   // DNS invalido => usa o gateway
+    if (!ok) {
+      logLine("IP fixo invalido!");
+      return false;
+    }
+    if (!WiFi.config(ip, gw, mask, dns)) {
+      logLine("Falha ao aplicar IP fixo.");
+      return false;
+    }
+  }
+
+  logLine(T(T_CONNECTING));
+  WiFi.begin(cfgStaSSID.c_str(), cfgStaPass.c_str());
+
+  // Aguarda conexao por ate ~15s, mantendo a UI responsiva.
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
+    M5Cardputer.update();
+    delay(100);
+  }
+
+  staConnected = (WiFi.status() == WL_CONNECTED);
+  if (staConnected) {
+    staIP = WiFi.localIP().toString();
+    logLine(String(T(T_STA_OK)) + staIP);
+  } else {
+    staIP = "";
+    logLine(T(T_STA_FAIL));
+  }
+  return staConnected;
+}
+
+// Sobe a rede conforme o modo selecionado (AP cria SoftAP; STA conecta).
+// No modo STA, retorna false se a conexao falhar (listener nao deve subir).
+bool startNetwork() {
+  if (netMode == NET_AP) { startSoftAP(); return true; }
+  return startSTA();
 }
 
 // ============================================================================
@@ -2215,22 +2401,48 @@ void handleKeyboard() {
 
     // ------------------- TELA 1: CONFIGURACAO DE REDE ---------------------
     case SCREEN_NETWORK: {
+      buildNetFields();
+      NetFieldId id = netFields[netField];
+
       if (st.tab) {
-        netField = (netField + 1) % 4;       // SSID/Senha/Gateway/Idioma
-      } else if (st.del) {
-        if (netField == 0 && cfgSSID.length())    cfgSSID.remove(cfgSSID.length() - 1);
-        if (netField == 1 && cfgPass.length())    cfgPass.remove(cfgPass.length() - 1);
-        if (netField == 2 && cfgGateway.length()) cfgGateway.remove(cfgGateway.length() - 1);
-        if (netField == 2) updateDhcpRange();
-      } else if (netField == 3 && (st.space || !st.word.empty())) {
-        uiLang = (uiLang + 1) % LANG_COUNT;  // alterna EN/PT/ES no campo Idioma
+        netField = (netField + 1) % netFieldCount;   // proximo campo visivel
       } else if (st.enter) {
-        saveConfig();                        // persiste no SD (se disponivel)
-        currentScreen = SCREEN_PROTOCOL;     // avanca para selecao de protocolo
+        saveConfig();                                 // persiste no SD (se disponivel)
+        currentScreen = SCREEN_PROTOCOL;              // avanca para selecao de protocolo
+      } else if (st.space && (id == NFI_MODE || id == NFI_IPMODE || id == NFI_LANG)) {
+        // Campos alternaveis (toggle) reagem ao SPACE.
+        if      (id == NFI_MODE)   netMode = (netMode == NET_AP) ? NET_STA : NET_AP;
+        else if (id == NFI_IPMODE) ipMode  = (ipMode == IP_DHCP) ? IP_STATIC : IP_DHCP;
+        else if (id == NFI_LANG)   uiLang  = (uiLang + 1) % LANG_COUNT;
+        buildNetFields();                             // a lista pode ter mudado
+      } else if (st.del) {
+        // Apaga o ultimo caractere do campo de texto em foco.
+        switch (id) {
+          case NFI_AP_SSID:  if (cfgSSID.length())    cfgSSID.remove(cfgSSID.length() - 1); break;
+          case NFI_AP_PASS:  if (cfgPass.length())    cfgPass.remove(cfgPass.length() - 1); break;
+          case NFI_AP_GW:    if (cfgGateway.length()) { cfgGateway.remove(cfgGateway.length() - 1); updateDhcpRange(); } break;
+          case NFI_STA_SSID: if (cfgStaSSID.length()) cfgStaSSID.remove(cfgStaSSID.length() - 1); break;
+          case NFI_STA_PASS: if (cfgStaPass.length()) cfgStaPass.remove(cfgStaPass.length() - 1); break;
+          case NFI_STA_IP:   if (cfgStaIP.length())   cfgStaIP.remove(cfgStaIP.length() - 1); break;
+          case NFI_STA_GW:   if (cfgStaGW.length())   cfgStaGW.remove(cfgStaGW.length() - 1); break;
+          case NFI_STA_MASK: if (cfgStaMask.length()) cfgStaMask.remove(cfgStaMask.length() - 1); break;
+          case NFI_STA_DNS:  if (cfgStaDNS.length())  cfgStaDNS.remove(cfgStaDNS.length() - 1); break;
+          default: break;
+        }
       } else if (!st.word.empty()) {
-        if (netField == 0) appendChars(cfgSSID, st.word, 0);
-        if (netField == 1) appendChars(cfgPass, st.word, 0);
-        if (netField == 2) { appendChars(cfgGateway, st.word, 2); updateDhcpRange(); }
+        // Digitacao em campos de texto (mode 2 = IP: digitos e ponto).
+        switch (id) {
+          case NFI_AP_SSID:  appendChars(cfgSSID, st.word, 0); break;
+          case NFI_AP_PASS:  appendChars(cfgPass, st.word, 0); break;
+          case NFI_AP_GW:    appendChars(cfgGateway, st.word, 2); updateDhcpRange(); break;
+          case NFI_STA_SSID: appendChars(cfgStaSSID, st.word, 0); break;
+          case NFI_STA_PASS: appendChars(cfgStaPass, st.word, 0); break;
+          case NFI_STA_IP:   appendChars(cfgStaIP, st.word, 2); break;
+          case NFI_STA_GW:   appendChars(cfgStaGW, st.word, 2); break;
+          case NFI_STA_MASK: appendChars(cfgStaMask, st.word, 2); break;
+          case NFI_STA_DNS:  appendChars(cfgStaDNS, st.word, 2); break;
+          default: break;
+        }
       }
       needRedraw = true;
       break;
@@ -2260,8 +2472,9 @@ void handleKeyboard() {
           logLine(String(protocolList[selectedProtocol].name) + " indisponivel.");
         } else {
           saveConfig();                      // persiste protocolo/porta no SD
-          startSoftAP();
-          startListener();
+          // AP sempre sobe; STA so inicia o listener se conectar com sucesso.
+          if (startNetwork()) startListener();
+          // Vai ao dashboard de qualquer forma (mostra log de sucesso/falha).
           currentScreen = SCREEN_DASHBOARD;
         }
       }
@@ -2277,7 +2490,9 @@ void handleKeyboard() {
       if (keyBack) {
         // Para o listener e volta para a selecao de protocolo.
         stopListener();
-        WiFi.softAPdisconnect(true);
+        if (netMode == NET_AP) WiFi.softAPdisconnect(true);
+        else                   WiFi.disconnect(true);
+        staConnected = false;
         currentScreen = SCREEN_PROTOCOL;
       } else if ((keyS || st.enter) && lastCapture.valid && !lastCapture.saved) {
         // Salva a captura atual no cartao SD.

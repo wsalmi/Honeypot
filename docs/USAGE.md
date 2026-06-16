@@ -13,7 +13,7 @@ keyboard.
 | `TAB` | Cycle the field/focus being edited |
 | `ENTER` | Confirm / advance screen / start the listener |
 | `DEL` | Delete the last character of the field |
-| `SPACE` | Cycle options (protocol, language) |
+| `SPACE` | Cycle options (network mode, IP mode, protocol, language) |
 | `` ` `` (backtick) | Go back to the previous screen / stop the listener |
 | `S` | Save the current capture to SD (on the Dashboard) |
 | letters/numbers | Type into the selected field |
@@ -30,33 +30,66 @@ screen.
 
 ---
 
-## Screen 1 — Network (SoftAP)
+## Screen 1 — Network (AP or STA)
 
-Access point and UI language configuration.
+Network and UI language configuration. The first field, **Mode**, selects whether the
+device **creates** its own Wi-Fi (`AP`) or **joins** an existing one (`STA`). The list of
+fields shown below adapts to the chosen mode (use `TAB` to move between visible fields).
+
+### AP mode (default) — the device hosts the Wi-Fi
 
 ```
 1/3 NETWORK (AP)
+Mode:  AP <>
 SSID:  Cardputer_AP
 Pass:  12345678
 GW:    192.168.4.1
 Lang:  EN
-DHCP:  192.168.4.2 ~ 192.168.4.50
-(DHCP auto from Gateway)
-TAB:field DEL:del ENTER:next
+TAB:fld SPACE:opt ENTER:ok
 ```
-
-Fields (move with `TAB`):
 
 | Field | Default | Notes |
 |---|---|---|
+| **Mode** | `AP` | `SPACE` toggles **AP ↔ STA** |
 | **SSID** | `Cardputer_AP` | Wi-Fi network name |
 | **Password** | `12345678` | Min. 8 chars (otherwise the AP is open) |
 | **Gateway** | `192.168.4.1` | AP IP; accepts digits and `.` |
 | **Language** | `EN` | `SPACE` cycles **EN → PT → ES** |
 
-- The **DHCP range** is suggested automatically from the gateway
-  (e.g. `192.168.10.1` → `192.168.10.2 ~ 192.168.10.50`). It is informational; the
-  ESP32 DHCP server hands out IPs starting from the AP IP.
+- The ESP32 DHCP server hands out client IPs automatically starting from the AP IP.
+
+### STA mode — the device joins an existing Wi-Fi
+
+```
+1/3 NETWORK (AP)
+Mode:  STA <>
+WiFi:  MyNetwork
+Pass:  secret
+IP:    STATIC <>
+IPv4:  192.168.1.50
+GW:    192.168.1.1
+Mask:  255.255.255.0
+DNS:   8.8.8.8
+Lang:  EN
+TAB:fld SPACE:opt ENTER:ok
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| **Mode** | `AP` | `SPACE` toggles **AP ↔ STA** |
+| **WiFi** | *(empty)* | SSID of the network to join |
+| **Pass** | *(empty)* | Password of that network |
+| **IP** | `DHCP` | `SPACE` toggles **DHCP ↔ STATIC** |
+| **IPv4 / GW / Mask / DNS** | `192.168.1.50` / `.1` / `/24` / `8.8.8.8` | Shown **only** when `IP=STATIC`; accept digits and `.` |
+| **Language** | `EN` | `SPACE` cycles **EN → PT → ES** |
+
+- With `IP=DHCP` the device requests an address from the network's DHCP server. With
+  `IP=STATIC` it applies the IPv4/GW/Mask/DNS values you enter (an invalid DNS falls back
+  to the gateway).
+- When the listener starts (Screen 2 `ENTER`), the device tries to connect for up to
+  ~15 s. On success the Dashboard shows the obtained IP; on failure it shows
+  `WiFi FAILED!` and the listener does not start.
+
 - `ENTER` **saves the settings** to `/honeypot.conf` (if an SD card is present) and advances.
 
 ---
@@ -94,8 +127,9 @@ Controls:
   `Ports:`). Defaults:
   - Telnet: `23,80,554,22,443`
   - AnyPort: `21,22,23,80,443,554,3389,8080`
-- `ENTER` saves the config (protocol/port), brings up the SoftAP, (re)loads
-  `mocks.conf`, starts the listener and opens the Dashboard.
+- `ENTER` saves the config (protocol/port), brings up the network (SoftAP in `AP` mode
+  or joins the Wi-Fi in `STA` mode), (re)loads `mocks.conf`, starts the listener and opens
+  the Dashboard. In `STA` mode the listener only starts if the connection succeeds.
 
 ---
 
@@ -112,13 +146,25 @@ SD: OK (/Honeypot)
 S:save  `:stop/back
 ```
 
-- **Line 1/2:** SSID + AP IP, protocol:port(s) and number of connected clients.
+In `STA` mode the first two lines instead show the joined network and the device IP,
+plus the IP mode:
+
+```
+3/3 LISTENER ACTIVE
+STA:MyNetwork 192.168.1.50
+RTSP:554  STATIC
+SD: OK (/Honeypot)
+```
+
+- **Line 1/2:** in `AP` mode, SSID + AP IP, protocol:port(s) and connected clients; in
+  `STA` mode, the joined SSID + device IP, protocol:port(s) and the IP mode (`DHCP`/`STATIC`).
 - **SD status:** green `SD: OK (/Honeypot)` or red `SD: MISSING - insert card!`.
 - **Center area:**
   - No capture → scrolling **log** (connections, 401 responses, mock hits, events).
   - With capture → red block highlighting **Scheme, IP, Port, Username and Password**.
 - **`S` (or `ENTER`)** writes the displayed capture to `/Honeypot/captures.txt`.
-- **`` ` ``** stops the listener, drops the AP and returns to the Protocol screen.
+- **`` ` ``** stops the listener, drops the AP (or disconnects from the Wi-Fi in `STA`
+  mode) and returns to the Protocol screen.
 
 ### Manual vs. automatic saving
 

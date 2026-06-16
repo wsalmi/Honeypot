@@ -28,23 +28,25 @@ shown on the LCD, and stored as plain text on the MicroSD card**.
 
 ## Overview
 
-The device exposes a **SoftAP** (Wi-Fi access point) with configurable SSID, password
-and gateway IP. The operator picks a **protocol** and a **port** (or list of ports) and
-the firmware starts a *listener* that forces authentication. When an attempt arrives,
-credentials are parsed, highlighted on the LCD, and can be saved (manually or
-automatically, depending on the mode) to `/Honeypot/captures.txt` on the MicroSD card.
+The device works in two **network modes**: it can host its own **SoftAP** (Wi-Fi access
+point) with configurable SSID/password/gateway, or join an **existing Wi-Fi (STA mode)**
+with either a **DHCP** or a **static IP**. The operator picks a **protocol** and a **port**
+(or list of ports) and the firmware starts a *listener* that forces authentication. When an
+attempt arrives, credentials are parsed, highlighted on the LCD, and can be saved (manually
+or automatically, depending on the mode) to `/Honeypot/captures.txt` on the MicroSD card.
 
 A 1-second pixel-art **splash screen** is shown at boot, followed by a three-screen flow:
 
-1. **Network (SoftAP)** — SSID, password, gateway, language and suggested DHCP range.
+1. **Network (AP/STA)** — network mode, SSID/password, and (STA) DHCP or static IP, plus language.
 2. **Protocol** — protocol selection + port(s).
-3. **Dashboard** — AP status, connected clients, log, and highlighted capture.
+3. **Dashboard** — network status, connected clients/device IP, log, and highlighted capture.
 
 ---
 
 ## Features
 
-- 🔌 **Configurable SoftAP** (SSID/password/gateway) with **automatic DHCP range suggestion**.
+- 🔌 **Two network modes**: host a **SoftAP** (SSID/password/gateway, with automatic DHCP
+  range suggestion) or **join an existing Wi-Fi (STA)** with **DHCP or static IP**.
 - 🎯 **7 listener modes**: RTSP, HTTP, WebSocket, HTTPS, SSH, Telnet and **AnyPort**.
 - 🧲 **Multi-port Telnet** — listens on several ports at once (e.g. `80,554,22,443`).
 - 🛰️ **AnyPort** — detector that listens on a set of ports and logs **every connection

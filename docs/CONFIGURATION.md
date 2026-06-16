@@ -37,6 +37,16 @@ lang=EN
 ssid=Cardputer_AP
 pass=12345678
 gateway=192.168.4.1
+# netmode = AP | STA   (AP creates a network; STA joins an existing one)
+netmode=AP
+sta_ssid=
+sta_pass=
+# ip_mode = DHCP | STATIC  (STA mode only)
+ip_mode=DHCP
+sta_ip=192.168.1.50
+sta_gw=192.168.1.1
+sta_mask=255.255.255.0
+sta_dns=8.8.8.8
 protocol=RTSP
 port=554
 ```
@@ -46,9 +56,17 @@ port=554
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `lang` | `EN` \| `PT` \| `ES` | `EN` | UI language (any invalid value → `EN`) |
-| `ssid` | text | `Cardputer_AP` | SoftAP name |
+| `ssid` | text | `Cardputer_AP` | SoftAP name (AP mode) |
 | `pass` | text | `12345678` | AP password (< 8 chars ⇒ open AP) |
 | `gateway` | IPv4 | `192.168.4.1` | AP IP; base for the suggested DHCP range |
+| `netmode` | `AP` \| `STA` | `AP` | `AP` creates a SoftAP; `STA` joins an existing Wi-Fi |
+| `sta_ssid` | text | *(empty)* | Target Wi-Fi name to join (STA mode) |
+| `sta_pass` | text | *(empty)* | Target Wi-Fi password (STA mode) |
+| `ip_mode` | `DHCP` \| `STATIC` | `DHCP` | How the device gets its IP in STA mode |
+| `sta_ip` | IPv4 | `192.168.1.50` | Device IP when `ip_mode=STATIC` |
+| `sta_gw` | IPv4 | `192.168.1.1` | Gateway when `ip_mode=STATIC` |
+| `sta_mask` | IPv4 | `255.255.255.0` | Subnet mask when `ip_mode=STATIC` |
+| `sta_dns` | IPv4 | `8.8.8.8` | DNS server when `ip_mode=STATIC` (invalid ⇒ uses gateway) |
 | `protocol` | `RTSP`/`HTTP`/`WebSocket`/`HTTPS`/`SSH`/`Telnet`/`AnyPort` | `RTSP` | Selected protocol |
 | `port` | number or CSV list | `554` | Single port; or `80,554,22` for Telnet/AnyPort |
 
@@ -57,6 +75,12 @@ Notes:
 - Spaces around `=` are tolerated (`lang = PT`).
 - The parser matches `protocol` by its display name; an unknown name keeps the default.
 - Editing the file on a PC is a quick way to pre-configure the device.
+- **Network modes:** in `AP` mode the device hosts its own Wi-Fi (`ssid`/`pass`/`gateway`)
+  and clients connect to it. In `STA` mode the device joins the network named by
+  `sta_ssid` and the listeners become reachable at the device IP (`sta_ip` when static,
+  or the DHCP-assigned address). The `sta_*`/`ip_mode` keys are ignored in `AP` mode.
+- **TLS note:** the embedded self-signed certificate has CN `192.168.4.1`. In `STA` mode
+  with a different IP, HTTPS clients may show a certificate warning (expected for a honeypot).
 
 ---
 
